@@ -2,6 +2,8 @@ import SwiftUI
 
 struct CaptionReviewSheet: View {
     @ObservedObject var viewModel: StudioViewModel
+    @ObservedObject var recorder: VideoRecorderEngine
+    @ObservedObject var speechEngine: SpeechCaptionEngine
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -16,7 +18,7 @@ struct CaptionReviewSheet: View {
                 .background(Color(uiColor: .secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
 
-                if viewModel.speechEngine.isTranscribing {
+                if speechEngine.isTranscribing {
                     VStack(spacing: 10) {
                         ProgressView()
                         Text("Transcribing your audio on-device...")
@@ -53,10 +55,10 @@ struct CaptionReviewSheet: View {
                 }
 
                 // Export progress or finished controls
-                if viewModel.recorder.isExporting {
+                if recorder.isExporting {
                     VStack(spacing: 8) {
-                        ProgressView(value: viewModel.recorder.exportProgress)
-                        Text("Stitching Intro + Burning Captions (60fps)... \(Int(viewModel.recorder.exportProgress * 100))%")
+                        ProgressView(value: recorder.exportProgress)
+                        Text("Stitching Intro + Burning Captions (60fps)... \(Int(recorder.exportProgress * 100))%")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

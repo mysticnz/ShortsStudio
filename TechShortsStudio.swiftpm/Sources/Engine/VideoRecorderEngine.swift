@@ -252,7 +252,7 @@ final class VideoRecorderEngine: ObservableObject {
             instructions.append(instruction)
         }
 
-        if compAudioTrack.segments?.isEmpty ?? true {
+        if compAudioTrack.segments.isEmpty {
             composition.removeTrack(compAudioTrack)
         }
 

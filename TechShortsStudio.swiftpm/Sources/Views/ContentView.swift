@@ -17,7 +17,10 @@ struct ContentView: View {
             .frame(width: 0, height: 0)
 
             VStack(spacing: 12) {
-                topStatusBar
+                TopStatusBarView(
+                    viewModel: viewModel,
+                    cameraEngine: viewModel.cameraEngine
+                )
 
                 HStack(spacing: 14) {
                     TopicQueueSidebar(viewModel: viewModel)
@@ -26,8 +29,11 @@ struct ContentView: View {
                     centerStagePreview
                         .frame(maxWidth: .infinity)
 
-                    rightControlsPanel
-                        .frame(width: 250)
+                    RightControlsPanelView(
+                        viewModel: viewModel,
+                        cameraEngine: viewModel.cameraEngine
+                    )
+                    .frame(width: 250)
                 }
                 .frame(maxHeight: .infinity)
             }
@@ -41,7 +47,11 @@ struct ContentView: View {
             viewModel.stopStudio()
         }
         .sheet(isPresented: $viewModel.showCaptionSheet) {
-            CaptionReviewSheet(viewModel: viewModel)
+            CaptionReviewSheet(
+                viewModel: viewModel,
+                recorder: viewModel.recorder,
+                speechEngine: viewModel.speechEngine
+            )
         }
         .sheet(isPresented: $viewModel.showRemoteSheet) {
             RemoteControlSheet(remoteServer: viewModel.remoteServer)
@@ -54,77 +64,6 @@ struct ContentView: View {
         } message: {
             Text(viewModel.alertMessage ?? "")
         }
-    }
-
-    private var topStatusBar: some View {
-        HStack(spacing: 14) {
-            Label("TechShorts Studio", systemImage: "video.badge.waveform")
-                .font(.headline)
-                .foregroundStyle(.white)
-
-            // External Mic Check + Live VU Bar
-            HStack(spacing: 8) {
-                Image(systemName: "mic.fill")
-                    .foregroundStyle(.cyan)
-                Text(viewModel.cameraEngine.activeMicName)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.15))
-                        Capsule()
-                            .fill(viewModel.cameraEngine.audioLevel > 0.85 ? Color.red : Color.green)
-                            .frame(width: geo.size.width * CGFloat(viewModel.cameraEngine.audioLevel))
-                    }
-                }
-                .frame(width: 72, height: 7)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.white.opacity(0.08))
-            .clipShape(Capsule())
-
-            Spacer()
-
-            // Live FPS Pill
-            Text(String(format: "%.0f FPS", viewModel.cameraEngine.activeFPS))
-                .font(.caption.monospacedDigit().weight(.bold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(viewModel.cameraEngine.activeFPS >= 55 ? Color.green.opacity(0.22) : Color.orange.opacity(0.22))
-                .foregroundStyle(viewModel.cameraEngine.activeFPS >= 55 ? .green : .orange)
-                .clipShape(Capsule())
-
-            // Total Elapsed Timer with 2:45 target / 3:00 cap warning
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(viewModel.isRecording ? Color.red : Color.gray)
-                    .frame(width: 9, height: 9)
-                Text("\(formatMMSS(viewModel.elapsedSeconds)) / 02:45")
-                    .font(.subheadline.monospacedDigit().weight(.bold))
-                    .foregroundStyle(timerColor)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.white.opacity(0.08))
-            .clipShape(Capsule())
-
-            // Phone Remote Button
-            Button {
-                viewModel.showRemoteSheet = true
-            } label: {
-                Label("Phone Remote", systemImage: "iphone.radiowaves.left.and.right")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-            }
-            .buttonStyle(.bordered)
-            .tint(.cyan)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.black.opacity(0.4))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
     private var centerStagePreview: some View {
@@ -165,7 +104,104 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private var rightControlsPanel: some View {
+    private func formatMMSS(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct TopStatusBarView: View {
+    @ObservedObject var viewModel: StudioViewModel
+    @ObservedObject var cameraEngine: CameraSegmentationEngine
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Label("TechShorts Studio", systemImage: "video.badge.waveform")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            // External Mic Check + Live VU Bar
+            HStack(spacing: 8) {
+                Image(systemName: "mic.fill")
+                    .foregroundStyle(.cyan)
+                Text(cameraEngine.activeMicName)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.15))
+                        Capsule()
+                            .fill(cameraEngine.audioLevel > 0.85 ? Color.red : Color.green)
+                            .frame(width: geo.size.width * CGFloat(cameraEngine.audioLevel))
+                    }
+                }
+                .frame(width: 72, height: 7)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.08))
+            .clipShape(Capsule())
+
+            Spacer()
+
+            // Live FPS Pill
+            Text(String(format: "%.0f FPS", cameraEngine.activeFPS))
+                .font(.caption.monospacedDigit().weight(.bold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(cameraEngine.activeFPS >= 55 ? Color.green.opacity(0.22) : Color.orange.opacity(0.22))
+                .foregroundStyle(cameraEngine.activeFPS >= 55 ? Color.green : Color.orange)
+                .clipShape(Capsule())
+
+            // Total Elapsed Timer with 2:45 target / 3:00 cap warning
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(viewModel.isRecording ? Color.red : Color.gray)
+                    .frame(width: 9, height: 9)
+                Text("\(formatMMSS(viewModel.elapsedSeconds)) / 02:45")
+                    .font(.subheadline.monospacedDigit().weight(.bold))
+                    .foregroundStyle(timerColor)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.08))
+            .clipShape(Capsule())
+
+            // Phone Remote Button
+            Button {
+                viewModel.showRemoteSheet = true
+            } label: {
+                Label("Phone Remote", systemImage: "iphone.radiowaves.left.and.right")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+            }
+            .buttonStyle(.bordered)
+            .tint(.cyan)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.black.opacity(0.4))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var timerColor: Color {
+        if viewModel.elapsedSeconds >= 170 { return .red }
+        if viewModel.elapsedSeconds >= 150 { return .yellow }
+        return .white
+    }
+
+    private func formatMMSS(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct RightControlsPanelView: View {
+    @ObservedObject var viewModel: StudioViewModel
+    @ObservedObject var cameraEngine: CameraSegmentationEngine
+
+    var body: some View {
         VStack(spacing: 14) {
             // Record / Stop Primary Action
             Button {
@@ -212,7 +248,7 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
 
-                Toggle("Hardware Green Screen", isOn: $viewModel.cameraEngine.cutoutEnabled)
+                Toggle("Hardware Green Screen", isOn: $cameraEngine.cutoutEnabled)
                     .font(.subheadline)
 
                 if viewModel.globalLayout == .floatingCutout {
@@ -232,7 +268,7 @@ struct ContentView: View {
                     .pickerStyle(.segmented)
                 }
 
-                Picker("Vision Quality", selection: $viewModel.cameraEngine.segmentationQuality) {
+                Picker("Vision Quality", selection: $cameraEngine.segmentationQuality) {
                     ForEach(SegmentationQualityOption.allCases) { q in
                         Text(q.rawValue).tag(q)
                     }
@@ -260,16 +296,5 @@ struct ContentView: View {
         .padding(12)
         .background(Color.black.opacity(0.35))
         .clipShape(RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var timerColor: Color {
-        if viewModel.elapsedSeconds >= 170 { return .red }
-        if viewModel.elapsedSeconds >= 150 { return .yellow }
-        return .white
-    }
-
-    private func formatMMSS(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds))
-        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 }
