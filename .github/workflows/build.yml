@@ -1,0 +1,32 @@
+name: iOS Build Check
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Compile-Check TechShortsStudio.swiftpm
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode Version
+        run: xcodebuild -version
+
+      - name: List Package Schemes
+        working-directory: TechShortsStudio.swiftpm
+        run: xcodebuild -list
+
+      - name: Build for Generic iOS Device
+        working-directory: TechShortsStudio.swiftpm
+        run: |
+          xcodebuild build \
+            -scheme "TechShortsStudio" \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO
