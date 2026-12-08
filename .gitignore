@@ -1,0 +1,9 @@
+# Xcode / SwiftPM
+.DS_Store
+.swiftpm/xcode/xcuserdata/
+DerivedData/
+build/
+*.xcuserstate
+*.ipa
+*.dSYM.zip
+*.dSYM

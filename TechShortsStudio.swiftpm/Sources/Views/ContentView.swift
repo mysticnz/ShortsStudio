@@ -1,0 +1,275 @@
+import SwiftUI
+
+struct ContentView: View {
+    @StateObject private var viewModel = StudioViewModel()
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.05, green: 0.07, blue: 0.11).ignoresSafeArea()
+
+            // Hidden keyboard + Bluetooth clicker bridge (Space, Arrows, PageDown, R, L)
+            KeyboardShortcutBridge(
+                onNextTopic: { viewModel.nextTopic() },
+                onPrevTopic: { viewModel.previousTopic() },
+                onToggleRecord: { viewModel.toggleRecording() },
+                onToggleLayout: { viewModel.toggleLayout() }
+            )
+            .frame(width: 0, height: 0)
+
+            VStack(spacing: 12) {
+                topStatusBar
+
+                HStack(spacing: 14) {
+                    TopicQueueSidebar(viewModel: viewModel)
+                        .frame(width: 270)
+
+                    centerStagePreview
+                        .frame(maxWidth: .infinity)
+
+                    rightControlsPanel
+                        .frame(width: 250)
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .padding(14)
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            viewModel.startStudio()
+        }
+        .onDisappear {
+            viewModel.stopStudio()
+        }
+        .sheet(isPresented: $viewModel.showCaptionSheet) {
+            CaptionReviewSheet(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.showRemoteSheet) {
+            RemoteControlSheet(remoteServer: viewModel.remoteServer)
+        }
+        .alert("TechShorts Studio", isPresented: Binding(
+            get: { viewModel.alertMessage != nil },
+            set: { if !$0 { viewModel.alertMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { viewModel.alertMessage = nil }
+        } message: {
+            Text(viewModel.alertMessage ?? "")
+        }
+    }
+
+    private var topStatusBar: some View {
+        HStack(spacing: 14) {
+            Label("TechShorts Studio", systemImage: "video.badge.waveform")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            // External Mic Check + Live VU Bar
+            HStack(spacing: 8) {
+                Image(systemName: "mic.fill")
+                    .foregroundStyle(.cyan)
+                Text(viewModel.cameraEngine.activeMicName)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.15))
+                        Capsule()
+                            .fill(viewModel.cameraEngine.audioLevel > 0.85 ? Color.red : Color.green)
+                            .frame(width: geo.size.width * CGFloat(viewModel.cameraEngine.audioLevel))
+                    }
+                }
+                .frame(width: 72, height: 7)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.08))
+            .clipShape(Capsule())
+
+            Spacer()
+
+            // Live FPS Pill
+            Text(String(format: "%.0f FPS", viewModel.cameraEngine.activeFPS))
+                .font(.caption.monospacedDigit().weight(.bold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(viewModel.cameraEngine.activeFPS >= 55 ? Color.green.opacity(0.22) : Color.orange.opacity(0.22))
+                .foregroundStyle(viewModel.cameraEngine.activeFPS >= 55 ? .green : .orange)
+                .clipShape(Capsule())
+
+            // Total Elapsed Timer with 2:45 target / 3:00 cap warning
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(viewModel.isRecording ? Color.red : Color.gray)
+                    .frame(width: 9, height: 9)
+                Text("\(formatMMSS(viewModel.elapsedSeconds)) / 02:45")
+                    .font(.subheadline.monospacedDigit().weight(.bold))
+                    .foregroundStyle(timerColor)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.08))
+            .clipShape(Capsule())
+
+            // Phone Remote Button
+            Button {
+                viewModel.showRemoteSheet = true
+            } label: {
+                Label("Phone Remote", systemImage: "iphone.radiowaves.left.and.right")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+            }
+            .buttonStyle(.bordered)
+            .tint(.cyan)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.black.opacity(0.4))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var centerStagePreview: some View {
+        VStack(spacing: 10) {
+            // Teleprompter Strip
+            HStack {
+                Text("Topic \(viewModel.activeTopicIndex + 1)/\(viewModel.topics.count):")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.cyan)
+                Text(viewModel.currentTopic.scriptCue.isEmpty ? viewModel.currentTopic.title : viewModel.currentTopic.scriptCue)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                Spacer()
+                Text(formatMMSS(viewModel.topicElapsedSeconds))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.white.opacity(0.07))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            // 9:16 Live Metal Output Canvas
+            MetalPreviewView(
+                target: viewModel.previewTarget,
+                mtlDevice: viewModel.compositor.mtlDevice
+            )
+            .aspectRatio(9.0 / 16.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 22))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22)
+                    .stroke(viewModel.isRecording ? Color.red : Color.white.opacity(0.18), lineWidth: viewModel.isRecording ? 3 : 1.5)
+            )
+            .shadow(color: .black.opacity(0.45), radius: 16)
+        }
+        .padding(10)
+        .background(Color.black.opacity(0.25))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var rightControlsPanel: some View {
+        VStack(spacing: 14) {
+            // Record / Stop Primary Action
+            Button {
+                viewModel.toggleRecording()
+            } label: {
+                Label(
+                    viewModel.isRecording ? "STOP & REVIEW" : "START RECORDING",
+                    systemImage: viewModel.isRecording ? "stop.circle.fill" : "record.circle"
+                )
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(viewModel.isRecording ? .red : .pink)
+
+            // Giant Thumb-Friendly Next Topic Button
+            Button {
+                viewModel.nextTopic()
+            } label: {
+                VStack(spacing: 4) {
+                    Text("NEXT TOPIC →")
+                        .font(.title3.weight(.heavy))
+                    Text("Space / Right Arrow / Phone")
+                        .font(.caption2)
+                        .opacity(0.85)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.cyan)
+
+            // Hardware Cutout Controls
+            VStack(alignment: .leading, spacing: 10) {
+                Text("CUTOUT & LAYOUT")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+
+                Picker("Layout", selection: $viewModel.globalLayout) {
+                    ForEach(LayoutMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("Hardware Green Screen", isOn: $viewModel.cameraEngine.cutoutEnabled)
+                    .font(.subheadline)
+
+                if viewModel.globalLayout == .floatingCutout {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Cutout Size")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Slider(value: $viewModel.cutoutScale, in: 0.1...0.95)
+                            .tint(.cyan)
+                    }
+
+                    Picker("Position", selection: $viewModel.cutoutPosition) {
+                        ForEach(CutoutPosition.allCases) { pos in
+                            Text(pos.rawValue).tag(pos)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Picker("Vision Quality", selection: $viewModel.cameraEngine.segmentationQuality) {
+                    ForEach(SegmentationQualityOption.allCases) { q in
+                        Text(q.rawValue).tag(q)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            .padding(12)
+            .background(Color.white.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            Spacer()
+
+            if viewModel.recordedTakeURL != nil && !viewModel.isRecording {
+                Button {
+                    viewModel.showCaptionSheet = true
+                } label: {
+                    Label("Reopen Last Export", systemImage: "captions.bubble")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(12)
+        .background(Color.black.opacity(0.35))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var timerColor: Color {
+        if viewModel.elapsedSeconds >= 170 { return .red }
+        if viewModel.elapsedSeconds >= 150 { return .yellow }
+        return .white
+    }
+
+    private func formatMMSS(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
