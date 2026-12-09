@@ -22,6 +22,15 @@ final class StudioViewModel: ObservableObject {
     @Published var cutoutPosition: CutoutPosition = .bottomRight {
         didSet { syncRenderState() }
     }
+    @Published var edgePolishEnabled: Bool = true {
+        didSet { syncRenderState() }
+    }
+    @Published var edgeTighten: Float = 1.2 {
+        didSet { syncRenderState() }
+    }
+    @Published var cutoutShadowEnabled: Bool = true {
+        didSet { syncRenderState() }
+    }
 
     @Published var elapsedSeconds: Double = 0
     @Published var topicElapsedSeconds: Double = 0
@@ -57,6 +66,9 @@ final class StudioViewModel: ObservableObject {
         var layout: LayoutMode
         var cutoutScale: CGFloat
         var cutoutPosition: CutoutPosition
+        var edgePolishEnabled: Bool
+        var edgeTighten: Float
+        var cutoutShadowEnabled: Bool
         var isRecording: Bool
     }
     private let stateLock = NSLock()
@@ -75,6 +87,9 @@ final class StudioViewModel: ObservableObject {
             layout: .floatingCutout,
             cutoutScale: 0.45,
             cutoutPosition: .bottomRight,
+            edgePolishEnabled: true,
+            edgeTighten: 1.2,
+            cutoutShadowEnabled: true,
             isRecording: false
         )
         self.remoteSnapshot = RemoteStatePayload(
@@ -363,6 +378,9 @@ final class StudioViewModel: ObservableObject {
             layout: globalLayout,
             cutoutScale: cutoutScale,
             cutoutPosition: cutoutPosition,
+            edgePolishEnabled: edgePolishEnabled,
+            edgeTighten: edgeTighten,
+            cutoutShadowEnabled: cutoutShadowEnabled,
             isRecording: isRecording
         )
         remoteSnapshot = payload
@@ -382,7 +400,10 @@ final class StudioViewModel: ObservableObject {
                 topic: state.topic,
                 globalLayout: state.layout,
                 cutoutScale: state.cutoutScale,
-                cutoutPosition: state.cutoutPosition
+                cutoutPosition: state.cutoutPosition,
+                edgePolishEnabled: state.edgePolishEnabled,
+                edgeTighten: state.edgeTighten,
+                cutoutShadowEnabled: state.cutoutShadowEnabled
             )
 
             self.previewTarget.updateFrame(composed)

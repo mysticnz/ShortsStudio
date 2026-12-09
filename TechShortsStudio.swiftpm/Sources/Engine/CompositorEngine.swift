@@ -117,7 +117,10 @@ final class CompositorEngine {
         topic: TopicItem,
         globalLayout: LayoutMode,
         cutoutScale: CGFloat,
-        cutoutPosition: CutoutPosition
+        cutoutPosition: CutoutPosition,
+        edgePolishEnabled: Bool = true,
+        edgeTighten: Float = 1.2,
+        cutoutShadowEnabled: Bool = true
     ) -> CIImage {
         let effectiveLayout = topic.layoutOverride ?? globalLayout
         let cameraImage = CIImage(cvPixelBuffer: cameraPixelBuffer)
@@ -125,7 +128,12 @@ final class CompositorEngine {
 
         let segmentedPerson: CIImage
         if let maskBuffer = maskPixelBuffer {
-            segmentedPerson = maskedPersonImage(camera: cameraImage, maskBuffer: maskBuffer)
+            segmentedPerson = maskedPersonImage(
+                camera: cameraImage,
+                maskBuffer: maskBuffer,
+                edgePolishEnabled: edgePolishEnabled,
+                edgeTighten: edgeTighten
+            )
         } else {
             segmentedPerson = cameraImage
         }
@@ -137,7 +145,8 @@ final class CompositorEngine {
                 person: segmentedPerson,
                 hasMask: maskPixelBuffer != nil,
                 cutoutScale: cutoutScale,
-                cutoutPosition: cutoutPosition
+                cutoutPosition: cutoutPosition,
+                shadowEnabled: cutoutShadowEnabled
             )
         case .split6040:
             return composeSplitLayout(
@@ -172,21 +181,59 @@ final class CompositorEngine {
         }
     }
 
-    private func maskedPersonImage(camera: CIImage, maskBuffer: CVPixelBuffer) -> CIImage {
+    private func maskedPersonImage(
+        camera: CIImage,
+        maskBuffer: CVPixelBuffer,
+        edgePolishEnabled: Bool,
+        edgeTighten: Float
+    ) -> CIImage {
         let rawMask = CIImage(cvPixelBuffer: maskBuffer)
-        let scaleX = camera.extent.width / rawMask.extent.width
-        let scaleY = camera.extent.height / rawMask.extent.height
-        let scaledMask = rawMask
+        let scaleX = camera.extent.width / max(rawMask.extent.width, 1)
+        let scaleY = camera.extent.height / max(rawMask.extent.height, 1)
+        var refinedMask = rawMask
             .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-            .clampedToExtent()
-            .applyingGaussianBlur(sigma: 1.5)
             .cropped(to: camera.extent)
+
+        if edgePolishEnabled {
+            // 1. Edge-aware guided upsampling snaps mask edges to actual hair/shirt/glasses boundaries on M2 GPU
+            if let guided = CIFilter(name: "CIGuidedFilter") {
+                guided.setValue(refinedMask, forKey: kCIInputImageKey)
+                guided.setValue(camera, forKey: "inputGuideImage")
+                guided.setValue(5.0, forKey: kCIInputRadiusKey)
+                guided.setValue(0.004, forKey: "inputEpsilon")
+                if let out = guided.outputImage {
+                    refinedMask = out.cropped(to: camera.extent)
+                }
+            }
+
+            // 2. Slight morphological erosion removes bright wall/background halo pixels
+            if edgeTighten > 0.05 {
+                let erode = CIFilter.morphologyMinimum()
+                erode.inputImage = refinedMask.clampedToExtent()
+                erode.radius = edgeTighten
+                if let out = erode.outputImage {
+                    refinedMask = out.cropped(to: camera.extent)
+                }
+            }
+
+            // 3. Soften 0.8px and clamp to [0, 1]
+            let clamp = CIFilter.colorClamp()
+            clamp.inputImage = refinedMask.clampedToExtent().applyingGaussianBlur(sigma: 0.8).cropped(to: camera.extent)
+            clamp.minComponents = CIVector(x: 0, y: 0, z: 0, w: 0)
+            clamp.maxComponents = CIVector(x: 1, y: 1, z: 1, w: 1)
+            refinedMask = clamp.outputImage ?? refinedMask
+        } else {
+            refinedMask = refinedMask
+                .clampedToExtent()
+                .applyingGaussianBlur(sigma: 1.5)
+                .cropped(to: camera.extent)
+        }
 
         let transparentBG = CIImage(color: .clear).cropped(to: camera.extent)
         let blend = CIFilter.blendWithMask()
         blend.inputImage = camera
         blend.backgroundImage = transparentBG
-        blend.maskImage = scaledMask
+        blend.maskImage = refinedMask
         return blend.outputImage ?? camera
     }
 
@@ -195,7 +242,8 @@ final class CompositorEngine {
         person: CIImage,
         hasMask: Bool,
         cutoutScale: CGFloat,
-        cutoutPosition: CutoutPosition
+        cutoutPosition: CutoutPosition,
+        shadowEnabled: Bool
     ) -> CIImage {
         let canvasRect = CGRect(origin: .zero, size: canvasSize)
         var base = defaultBackdrop().cropped(to: canvasRect)
@@ -228,6 +276,19 @@ final class CompositorEngine {
             }
             let yOffset = -extent.minY
             let positioned = scaled.transformed(by: CGAffineTransform(translationX: xOffset, y: yOffset))
+
+            if shadowEnabled {
+                let shadow = positioned
+                    .applyingFilter("CIColorMatrix", parameters: [
+                        "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                        "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                        "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0.45)
+                    ])
+                    .applyingGaussianBlur(sigma: 10)
+                    .transformed(by: CGAffineTransform(translationX: 0, y: -4))
+                return positioned.composited(over: shadow).composited(over: base).cropped(to: canvasRect)
+            }
             return positioned.composited(over: base).cropped(to: canvasRect)
         } else {
             let filledCam = aspectFill(person, into: canvasRect)

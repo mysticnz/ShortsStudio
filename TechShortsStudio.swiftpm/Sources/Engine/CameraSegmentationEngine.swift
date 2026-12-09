@@ -10,6 +10,7 @@ final class CameraSegmentationEngine: NSObject, ObservableObject {
     @Published var audioLevel: Float = 0
     @Published var activeMicName: String = "Checking mic..."
     @Published var cutoutEnabled: Bool = true
+    @Published var temporalSmoothingEnabled: Bool = true
     @Published var segmentationQuality: SegmentationQualityOption = .balanced {
         didSet { updateQualityLevel() }
     }
@@ -35,6 +36,7 @@ final class CameraSegmentationEngine: NSObject, ObservableObject {
     private var fpsFrameCounter = 0
     private var fpsLastTick = CFAbsoluteTimeGetCurrent()
     private var isConfigured = false
+    private var smoothedMaskBuffer: CVPixelBuffer?
 
     override init() {
         super.init()
@@ -300,14 +302,86 @@ extension CameraSegmentationEngine: AVCaptureVideoDataOutputSampleBufferDelegate
         if cutoutEnabled {
             do {
                 try sequenceHandler.perform([segmentationRequest], on: pixelBuffer)
-                maskBuffer = segmentationRequest.results?.first?.pixelBuffer
+                if let rawMask = segmentationRequest.results?.first?.pixelBuffer {
+                    maskBuffer = temporalSmoothingEnabled ? smoothMaskTemporally(rawMask) : rawMask
+                }
             } catch {
                 maskBuffer = nil
             }
+        } else {
+            smoothedMaskBuffer = nil
         }
 
         onFrameOutput?(pixelBuffer, maskBuffer, pts)
         trackFPS()
+    }
+
+    private func smoothMaskTemporally(_ current: CVPixelBuffer) -> CVPixelBuffer {
+        let width = CVPixelBufferGetWidth(current)
+        let height = CVPixelBufferGetHeight(current)
+        let pixelFormat = CVPixelBufferGetPixelFormatType(current)
+
+        if smoothedMaskBuffer == nil
+            || CVPixelBufferGetWidth(smoothedMaskBuffer!) != width
+            || CVPixelBufferGetHeight(smoothedMaskBuffer!) != height {
+            var newBuffer: CVPixelBuffer?
+            let status = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                pixelFormat,
+                [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
+                &newBuffer
+            )
+            guard status == kCVReturnSuccess, let created = newBuffer else { return current }
+            copyPixelBuffer(from: current, to: created)
+            smoothedMaskBuffer = created
+            return created
+        }
+
+        guard let prev = smoothedMaskBuffer else { return current }
+        CVPixelBufferLockBaseAddress(current, .readOnly)
+        CVPixelBufferLockBaseAddress(prev, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(prev, [])
+            CVPixelBufferUnlockBaseAddress(current, .readOnly)
+        }
+
+        guard let curBase = CVPixelBufferGetBaseAddress(current),
+              let prevBase = CVPixelBufferGetBaseAddress(prev) else { return current }
+
+        let curStride = CVPixelBufferGetBytesPerRow(current)
+        let prevStride = CVPixelBufferGetBytesPerRow(prev)
+        let curPtr = curBase.assumingMemoryBound(to: UInt8.self)
+        let prevPtr = prevBase.assumingMemoryBound(to: UInt8.self)
+
+        for y in 0..<height {
+            let curRow = curPtr + y * curStride
+            let prevRow = prevPtr + y * prevStride
+            for x in 0..<width {
+                // 75% current + 25% previous frame cuts hair/shoulder shimmer with minimal lag
+                prevRow[x] = UInt8((Int(curRow[x]) * 3 + Int(prevRow[x])) >> 2)
+            }
+        }
+        return prev
+    }
+
+    private func copyPixelBuffer(from src: CVPixelBuffer, to dst: CVPixelBuffer) {
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        CVPixelBufferLockBaseAddress(dst, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(dst, [])
+            CVPixelBufferUnlockBaseAddress(src, .readOnly)
+        }
+        guard let sBase = CVPixelBufferGetBaseAddress(src),
+              let dBase = CVPixelBufferGetBaseAddress(dst) else { return }
+        let height = CVPixelBufferGetHeight(src)
+        let sStride = CVPixelBufferGetBytesPerRow(src)
+        let dStride = CVPixelBufferGetBytesPerRow(dst)
+        let copyWidth = min(sStride, dStride)
+        for y in 0..<height {
+            memcpy(dBase + y * dStride, sBase + y * sStride, copyWidth)
+        }
     }
 
     private func trackFPS() {

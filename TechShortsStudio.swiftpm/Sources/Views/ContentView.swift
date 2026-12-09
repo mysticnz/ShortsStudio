@@ -274,6 +274,27 @@ private struct RightControlsPanelView: View {
                     }
                 }
                 .pickerStyle(.menu)
+
+                Toggle("M2 GPU Edge Polish", isOn: $viewModel.edgePolishEnabled)
+                    .font(.caption.weight(.medium))
+
+                Toggle("Temporal Anti-Flicker", isOn: $cameraEngine.temporalSmoothingEnabled)
+                    .font(.caption.weight(.medium))
+
+                if viewModel.edgePolishEnabled {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(format: "Halo Tighten: %.1fpx", viewModel.edgeTighten))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Slider(value: $viewModel.edgeTighten, in: 0.0...3.0)
+                            .tint(.cyan)
+                    }
+                }
+
+                if viewModel.globalLayout == .floatingCutout {
+                    Toggle("Cutout Shadow", isOn: $viewModel.cutoutShadowEnabled)
+                        .font(.caption.weight(.medium))
+                }
             }
             .padding(12)
             .background(Color.white.opacity(0.06))
