@@ -4,6 +4,10 @@ struct ContentView: View {
     @StateObject private var viewModel = StudioViewModel()
     @State private var dragStartOffset: CGSize?
     @State private var pinchStartScale: CGFloat?
+    @State private var isFocusMode: Bool = false
+    @State private var teleprompterHeight: CGFloat = 120
+    @State private var dragStartTeleprompterHeight: CGFloat?
+    @State private var teleprompterFontSize: CGFloat = 18
 
     var body: some View {
         ZStack {
@@ -21,23 +25,29 @@ struct ContentView: View {
             VStack(spacing: 12) {
                 TopStatusBarView(
                     viewModel: viewModel,
-                    cameraEngine: viewModel.cameraEngine
+                    cameraEngine: viewModel.cameraEngine,
+                    isFocusMode: $isFocusMode
                 )
 
                 HStack(spacing: 14) {
-                    TopicQueueSidebar(viewModel: viewModel)
-                        .frame(width: 270)
+                    if !isFocusMode {
+                        TopicQueueSidebar(viewModel: viewModel)
+                            .frame(width: 270)
+                    }
 
                     centerStagePreview
                         .frame(maxWidth: .infinity)
 
-                    RightControlsPanelView(
-                        viewModel: viewModel,
-                        cameraEngine: viewModel.cameraEngine
-                    )
-                    .frame(width: 250)
+                    if !isFocusMode {
+                        RightControlsPanelView(
+                            viewModel: viewModel,
+                            cameraEngine: viewModel.cameraEngine
+                        )
+                        .frame(width: 250)
+                    }
                 }
                 .frame(maxHeight: .infinity)
+                .animation(.easeInOut(duration: 0.2), value: isFocusMode)
             }
             .padding(14)
         }
@@ -77,93 +87,202 @@ struct ContentView: View {
     }
 
     private var centerStagePreview: some View {
-        VStack(spacing: 10) {
-            // Teleprompter Strip
-            HStack {
-                Text("Topic \(viewModel.activeTopicIndex + 1)/\(viewModel.topics.count):")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.cyan)
-                Text(viewModel.currentTopic.scriptCue.isEmpty ? viewModel.currentTopic.title : viewModel.currentTopic.scriptCue)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(2)
-                Spacer()
-                Text(formatMMSS(viewModel.topicElapsedSeconds))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+        VStack(spacing: 8) {
+            // Resizable Top Teleprompter right beneath the landscape iPad camera lens
+            VStack(spacing: 6) {
+                HStack(spacing: 10) {
+                    Text("Topic \(viewModel.activeTopicIndex + 1)/\(viewModel.topics.count): \(viewModel.currentTopic.title)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.cyan)
+                        .lineLimit(1)
+
+                    Spacer()
+
+                    HStack(spacing: 6) {
+                        Button {
+                            teleprompterFontSize = max(14, teleprompterFontSize - 2)
+                        } label: {
+                            Text("A-")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.1))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+
+                        Button {
+                            teleprompterFontSize = min(28, teleprompterFontSize + 2)
+                        } label: {
+                            Text("A+")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.1))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+
+                    Text(formatMMSS(viewModel.topicElapsedSeconds))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        Text(viewModel.currentTopic.scriptCue.isEmpty ? "No cue loaded for \(viewModel.currentTopic.title). Tap Cue to write or import from OneDrive." : viewModel.currentTopic.scriptCue)
+                            .font(.system(size: teleprompterFontSize, weight: .medium))
+                            .lineSpacing(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id("cueTop")
+                    }
+                    .onChange(of: viewModel.activeTopicIndex) { _ in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("cueTop", anchor: .top)
+                        }
+                    }
+                }
+                .frame(height: teleprompterHeight)
+
+                // Drag handle to resize teleprompter height smoothly
+                HStack {
+                    Spacer()
+                    Capsule()
+                        .fill(Color.white.opacity(0.35))
+                        .frame(width: 44, height: 5)
+                    Spacer()
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture()
+                        .onChanged { value in
+                            if dragStartTeleprompterHeight == nil {
+                                dragStartTeleprompterHeight = teleprompterHeight
+                            }
+                            let base = dragStartTeleprompterHeight ?? 120
+                            teleprompterHeight = min(360, max(64, base + value.translation.height))
+                        }
+                        .onEnded { _ in
+                            dragStartTeleprompterHeight = nil
+                        }
+                )
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
             .background(Color.white.opacity(0.07))
             .clipShape(RoundedRectangle(cornerRadius: 12))
 
-            // 9:16 Live Metal Output Canvas (drag & pinch to position/resize active media)
-            MetalPreviewView(
-                target: viewModel.previewTarget,
-                mtlDevice: viewModel.compositor.mtlDevice
-            )
-            .aspectRatio(9.0 / 16.0, contentMode: .fit)
-            .overlay(
-                GeometryReader { geo in
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture()
-                                .onChanged { value in
-                                    guard viewModel.currentTopic.mediaKind != .none else { return }
-                                    if dragStartOffset == nil {
-                                        dragStartOffset = CGSize(
-                                            width: viewModel.currentTopic.mediaOffsetX,
-                                            height: viewModel.currentTopic.mediaOffsetY
+            // 9:16 Live Metal Output Canvas (plus slim Focus Mode action strip when sidebars are hidden)
+            HStack(spacing: 16) {
+                MetalPreviewView(
+                    target: viewModel.previewTarget,
+                    mtlDevice: viewModel.compositor.mtlDevice
+                )
+                .aspectRatio(9.0 / 16.0, contentMode: .fit)
+                .overlay(
+                    GeometryReader { geo in
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture()
+                                    .onChanged { value in
+                                        guard viewModel.currentTopic.mediaKind != .none else { return }
+                                        if dragStartOffset == nil {
+                                            dragStartOffset = CGSize(
+                                                width: viewModel.currentTopic.mediaOffsetX,
+                                                height: viewModel.currentTopic.mediaOffsetY
+                                            )
+                                        }
+                                        let base = dragStartOffset ?? .zero
+                                        let pxPerPt = 1080.0 / max(geo.size.width, 1)
+                                        viewModel.updateActiveMediaTransform(
+                                            offsetX: base.width + value.translation.width * pxPerPt,
+                                            offsetY: base.height - value.translation.height * pxPerPt
                                         )
                                     }
-                                    let base = dragStartOffset ?? .zero
-                                    let pxPerPt = 1080.0 / max(geo.size.width, 1)
-                                    viewModel.updateActiveMediaTransform(
-                                        offsetX: base.width + value.translation.width * pxPerPt,
-                                        offsetY: base.height - value.translation.height * pxPerPt
-                                    )
-                                }
-                                .onEnded { _ in
-                                    dragStartOffset = nil
-                                }
-                        )
-                        .simultaneousGesture(
-                            MagnificationGesture()
-                                .onChanged { value in
-                                    guard viewModel.currentTopic.mediaKind != .none else { return }
-                                    if pinchStartScale == nil {
-                                        pinchStartScale = viewModel.currentTopic.mediaScale
+                                    .onEnded { _ in
+                                        dragStartOffset = nil
                                     }
-                                    let baseScale = pinchStartScale ?? 1.0
-                                    viewModel.updateActiveMediaTransform(scale: baseScale * value)
-                                }
-                                .onEnded { _ in
-                                    pinchStartScale = nil
-                                }
-                        )
-                        .onTapGesture(count: 2) {
-                            viewModel.resetActiveMediaTransform()
-                        }
+                            )
+                            .simultaneousGesture(
+                                MagnificationGesture()
+                                    .onChanged { value in
+                                        guard viewModel.currentTopic.mediaKind != .none else { return }
+                                        if pinchStartScale == nil {
+                                            pinchStartScale = viewModel.currentTopic.mediaScale
+                                        }
+                                        let baseScale = pinchStartScale ?? 1.0
+                                        viewModel.updateActiveMediaTransform(scale: baseScale * value)
+                                    }
+                                    .onEnded { _ in
+                                        pinchStartScale = nil
+                                    }
+                            )
+                            .onTapGesture(count: 2) {
+                                viewModel.resetActiveMediaTransform()
+                            }
+                    }
+                )
+                .overlay(alignment: .bottom) {
+                    if viewModel.currentTopic.mediaKind != .none && !viewModel.isRecording {
+                        Text("Drag & pinch media • Double-tap to reset")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.6))
+                            .clipShape(Capsule())
+                            .padding(.bottom, 8)
+                            .allowsHitTesting(false)
+                    }
                 }
-            )
-            .overlay(alignment: .bottom) {
-                if viewModel.currentTopic.mediaKind != .none && !viewModel.isRecording {
-                    Text("Drag & pinch media • Double-tap to reset")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.6))
-                        .clipShape(Capsule())
-                        .padding(.bottom, 8)
-                        .allowsHitTesting(false)
+                .clipShape(RoundedRectangle(cornerRadius: 22))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22)
+                        .stroke(viewModel.isRecording ? Color.red : Color.white.opacity(0.18), lineWidth: viewModel.isRecording ? 3 : 1.5)
+                )
+                .shadow(color: .black.opacity(0.45), radius: 16)
+
+                if isFocusMode {
+                    VStack(spacing: 12) {
+                        Button {
+                            viewModel.toggleRecording()
+                        } label: {
+                            Label(
+                                viewModel.isRecording ? "STOP" : "REC",
+                                systemImage: viewModel.isRecording ? "stop.circle.fill" : "record.circle"
+                            )
+                            .font(.headline)
+                            .frame(width: 130)
+                            .padding(.vertical, 14)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(viewModel.isRecording ? .red : .pink)
+
+                        Button {
+                            viewModel.nextTopic()
+                        } label: {
+                            Text("NEXT →")
+                                .font(.headline.weight(.heavy))
+                                .frame(width: 130)
+                                .padding(.vertical, 22)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.cyan)
+
+                        Button {
+                            viewModel.previousTopic()
+                        } label: {
+                            Text("← Prev")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(width: 130)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 22))
-            .overlay(
-                RoundedRectangle(cornerRadius: 22)
-                    .stroke(viewModel.isRecording ? Color.red : Color.white.opacity(0.18), lineWidth: viewModel.isRecording ? 3 : 1.5)
-            )
-            .shadow(color: .black.opacity(0.45), radius: 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(10)
         .background(Color.black.opacity(0.25))
@@ -179,6 +298,7 @@ struct ContentView: View {
 private struct TopStatusBarView: View {
     @ObservedObject var viewModel: StudioViewModel
     @ObservedObject var cameraEngine: CameraSegmentationEngine
+    @Binding var isFocusMode: Bool
 
     var body: some View {
         HStack(spacing: 14) {
@@ -232,6 +352,21 @@ private struct TopStatusBarView: View {
             .padding(.vertical, 6)
             .background(Color.white.opacity(0.08))
             .clipShape(Capsule())
+
+            // Focus Mode Toggle (collapses sidebars so teleprompter widens under camera)
+            Button {
+                isFocusMode.toggle()
+            } label: {
+                Label(
+                    isFocusMode ? "Show Panels" : "Focus Mode",
+                    systemImage: isFocusMode ? "sidebar.squares.left" : "arrow.up.left.and.arrow.down.right"
+                )
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+            }
+            .buttonStyle(.bordered)
+            .tint(isFocusMode ? .orange : .white)
 
             // Phone Remote Button
             Button {
