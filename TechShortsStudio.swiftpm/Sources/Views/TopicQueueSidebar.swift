@@ -7,20 +7,68 @@ struct TopicQueueSidebar: View {
 
     @State private var introPickerItem: PhotosPickerItem?
     @State private var topicPickerItems: [UUID: PhotosPickerItem] = [:]
-    @State private var fileImporterTopicIndex: Int?
-    @State private var importingIntroFile = false
+
+    @State private var showIntroFileImporter = false
+    @State private var showTopicFileImporter = false
+    @State private var pendingTopicMediaIndex: Int?
+
+    @State private var showBatchCueImporter = false
     @State private var editingTopicIndex: Int?
+
+    private static let mediaFileTypes: [UTType] = [
+        .image, .movie, .video, .audiovisualContent, .png, .jpeg, .heic, .gif, .webP, .mpeg4Movie, .quickTimeMovie
+    ]
+
+    private static let videoFileTypes: [UTType] = [
+        .movie, .video, .audiovisualContent, .mpeg4Movie, .quickTimeMovie
+    ]
+
+    private static let textFileTypes: [UTType] = {
+        var types: [UTType] = [.plainText, .text, .utf8PlainText, .rtf, .html]
+        if let md = UTType(filenameExtension: "md") {
+            types.append(md)
+        }
+        return types
+    }()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            // Header + Batch Cue Import from OneDrive / Files
             HStack {
                 Text("TODAY'S BATCH")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("Intro + 5")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Button {
+                    showBatchCueImporter = true
+                } label: {
+                    Label("Load Script", systemImage: "doc.text")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.cyan.opacity(0.18))
+                        .foregroundStyle(.cyan)
+                        .clipShape(Capsule())
+                }
+                .fileImporter(
+                    isPresented: $showBatchCueImporter,
+                    allowedContentTypes: Self.textFileTypes
+                ) { result in
+                    if case .success(let url) = result {
+                        viewModel.importBatchCues(fromFileURL: url)
+                    }
+                }
+            }
+
+            if viewModel.isImportingMedia {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.8)
+                    Text("Downloading from Files / OneDrive...")
+                        .font(.caption)
+                        .foregroundStyle(.cyan)
+                }
+                .padding(.horizontal, 8)
             }
 
             // Saved Intro Clip Card
@@ -50,7 +98,7 @@ struct TopicQueueSidebar: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                     Button {
-                        importingIntroFile = true
+                        showIntroFileImporter = true
                     } label: {
                         Label("Files", systemImage: "folder")
                             .font(.caption.weight(.medium))
@@ -78,8 +126,8 @@ struct TopicQueueSidebar: View {
                 Task { await viewModel.setIntroClip(from: newItem) }
             }
             .fileImporter(
-                isPresented: $importingIntroFile,
-                allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie]
+                isPresented: $showIntroFileImporter,
+                allowedContentTypes: Self.videoFileTypes
             ) { result in
                 if case .success(let url) = result {
                     viewModel.setIntroClip(fromFileURL: url)
@@ -105,33 +153,39 @@ struct TopicQueueSidebar: View {
                             ),
                             onSelect: { viewModel.selectTopic(at: idx) },
                             onEditNotes: { editingTopicIndex = idx },
-                            onOpenFiles: { fileImporterTopicIndex = idx }
+                            onOpenFiles: {
+                                pendingTopicMediaIndex = idx
+                                showTopicFileImporter = true
+                            }
                         )
                     }
                 }
+            }
+            .fileImporter(
+                isPresented: $showTopicFileImporter,
+                allowedContentTypes: Self.mediaFileTypes
+            ) { result in
+                if case .success(let url) = result, let idx = pendingTopicMediaIndex {
+                    viewModel.attachMediaFromFileURL(url, forTopicIndex: idx)
+                }
+                pendingTopicMediaIndex = nil
             }
         }
         .padding(12)
         .background(Color.black.opacity(0.35))
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .fileImporter(
-            isPresented: Binding(
-                get: { fileImporterTopicIndex != nil },
-                set: { if !$0 { fileImporterTopicIndex = nil } }
-            ),
-            allowedContentTypes: [.image, .movie, .mpeg4Movie, .quickTimeMovie]
-        ) { result in
-            if case .success(let url) = result, let idx = fileImporterTopicIndex {
-                viewModel.attachMediaFromFileURL(url, forTopicIndex: idx)
-            }
-            fileImporterTopicIndex = nil
-        }
         .sheet(isPresented: Binding(
             get: { editingTopicIndex != nil },
             set: { if !$0 { editingTopicIndex = nil } }
         )) {
             if let idx = editingTopicIndex, viewModel.topics.indices.contains(idx) {
-                TopicEditorSheet(topic: $viewModel.topics[idx])
+                TopicEditorSheet(
+                    topic: $viewModel.topics[idx],
+                    textFileTypes: Self.textFileTypes,
+                    onImportTextFile: { url in
+                        viewModel.importCueText(fromFileURL: url, forTopicIndex: idx)
+                    }
+                )
             }
         }
     }
@@ -165,7 +219,7 @@ private struct TopicRowCard: View {
 
             HStack(spacing: 6) {
                 PhotosPicker(selection: $pickerSelection, matching: .any(of: [.images, .videos])) {
-                    Label("Media", systemImage: "photo.badge.plus")
+                    Label("Photos", systemImage: "photo.badge.plus")
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
@@ -225,6 +279,10 @@ private struct TopicRowCard: View {
 
 private struct TopicEditorSheet: View {
     @Binding var topic: TopicItem
+    let textFileTypes: [UTType]
+    let onImportTextFile: (URL) -> Void
+
+    @State private var showCueFileImporter = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -233,7 +291,12 @@ private struct TopicEditorSheet: View {
                 Section("Topic Info") {
                     TextField("Title", text: $topic.title)
                     TextField("Teleprompter Cue", text: $topic.scriptCue, axis: .vertical)
-                        .lineLimit(3...6)
+                        .lineLimit(3...8)
+                    Button {
+                        showCueFileImporter = true
+                    } label: {
+                        Label("Import Cue from OneDrive / Files (.txt, .md, .rtf)", systemImage: "doc.text.fill")
+                    }
                 }
 
                 Section("Visual Options") {
@@ -250,6 +313,14 @@ private struct TopicEditorSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                }
+            }
+            .fileImporter(
+                isPresented: $showCueFileImporter,
+                allowedContentTypes: textFileTypes
+            ) { result in
+                if case .success(let url) = result {
+                    onImportTextFile(url)
                 }
             }
         }

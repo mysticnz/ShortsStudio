@@ -4,6 +4,7 @@ import SwiftUI
 import PhotosUI
 import Combine
 import UniformTypeIdentifiers
+import UIKit
 
 @MainActor
 final class StudioViewModel: ObservableObject {
@@ -32,6 +33,7 @@ final class StudioViewModel: ObservableObject {
     @Published var captionChunks: [CaptionChunk] = []
     @Published var burnCaptionsOnExport: Bool = true
     @Published var exportedVideoURL: URL?
+    @Published var isImportingMedia: Bool = false
     @Published var alertMessage: String?
 
     let cameraEngine = CameraSegmentationEngine()
@@ -230,28 +232,29 @@ final class StudioViewModel: ObservableObject {
 
     func attachMediaFromFileURL(_ url: URL, forTopicIndex index: Int) {
         guard topics.indices.contains(index) else { return }
-        let isSecurityScoped = url.startAccessingSecurityScopedResource()
-        defer { if isSecurityScoped { url.stopAccessingSecurityScopedResource() } }
+        isImportingMedia = true
 
-        do {
-            let ext = url.pathExtension.lowercased()
-            let dest = try copyFileToStudioFolder(sourceURL: url, prefix: "topic_\(index)")
-            let videoExts = ["mp4", "mov", "m4v"]
-            topics[index].mediaKind = videoExts.contains(ext) ? .video : .image
-            topics[index].mediaURL = dest
-            if index == activeTopicIndex {
-                compositor.updateActiveTopic(topics[index])
-                syncRenderState()
+        Task {
+            do {
+                let (dest, mediaKind) = try await importCoordinatedMedia(from: url, prefix: "topic_\(index)", fixedName: nil)
+                topics[index].mediaKind = mediaKind
+                topics[index].mediaURL = dest
+                if index == activeTopicIndex {
+                    compositor.updateActiveTopic(topics[index])
+                    syncRenderState()
+                }
+            } catch {
+                alertMessage = "File import error: \(error.localizedDescription)"
             }
-        } catch {
-            alertMessage = "File import error: \(error.localizedDescription)"
+            isImportingMedia = false
         }
     }
 
     func setIntroClip(from item: PhotosPickerItem) async {
         do {
             if let movie = try await item.loadTransferable(type: PickedMovieFile.self) {
-                let saved = try copyFileToStudioFolder(sourceURL: movie.url, fixedName: "intro_clip.\(movie.url.pathExtension)")
+                let ext = movie.url.pathExtension.isEmpty ? "mp4" : movie.url.pathExtension
+                let saved = try copyFileToStudioFolder(sourceURL: movie.url, fixedName: "intro_clip.\(ext)")
                 await applyIntroURL(saved)
             }
         } catch {
@@ -260,14 +263,58 @@ final class StudioViewModel: ObservableObject {
     }
 
     func setIntroClip(fromFileURL url: URL) {
-        let isSecurityScoped = url.startAccessingSecurityScopedResource()
-        defer { if isSecurityScoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let ext = url.pathExtension.isEmpty ? "mp4" : url.pathExtension
-            let saved = try copyFileToStudioFolder(sourceURL: url, fixedName: "intro_clip.\(ext)")
-            Task { await applyIntroURL(saved) }
-        } catch {
-            alertMessage = "Intro import error: \(error.localizedDescription)"
+        isImportingMedia = true
+        Task {
+            do {
+                let ext = url.pathExtension.isEmpty ? "mp4" : url.pathExtension
+                let (saved, _) = try await importCoordinatedMedia(from: url, prefix: "intro", fixedName: "intro_clip.\(ext)")
+                await applyIntroURL(saved)
+            } catch {
+                alertMessage = "Intro import error: \(error.localizedDescription)"
+            }
+            isImportingMedia = false
+        }
+    }
+
+    func importCueText(fromFileURL url: URL, forTopicIndex index: Int) {
+        guard topics.indices.contains(index) else { return }
+        Task {
+            do {
+                let text = try await extractTextFromCoordinatedFile(url)
+                let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty else {
+                    alertMessage = "That text document appears to be empty."
+                    return
+                }
+                topics[index].scriptCue = cleaned
+                if index == activeTopicIndex {
+                    syncRenderState()
+                }
+            } catch {
+                alertMessage = "Could not read text document: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func importBatchCues(fromFileURL url: URL) {
+        Task {
+            do {
+                let raw = try await extractTextFromCoordinatedFile(url)
+                let sections = Self.splitScriptIntoTopicSections(raw, maxCount: topics.count)
+                guard !sections.isEmpty else {
+                    alertMessage = "Could not find any text sections in that document."
+                    return
+                }
+                for (i, section) in sections.enumerated() where topics.indices.contains(i) {
+                    if let title = section.title, !title.isEmpty {
+                        topics[i].title = title
+                    }
+                    topics[i].scriptCue = section.cue
+                }
+                syncRenderState()
+            } catch {
+                alertMessage = "Could not import script file: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -405,6 +452,115 @@ final class StudioViewModel: ObservableObject {
         }
         try FileManager.default.copyItem(at: sourceURL, to: dest)
         return dest
+    }
+
+    private func importCoordinatedMedia(
+        from sourceURL: URL,
+        prefix: String,
+        fixedName: String?
+    ) async throws -> (URL, MediaKind) {
+        let destDir = studioMediaDirectory()
+        return try await Task.detached(priority: .userInitiated) {
+            let scoped = sourceURL.startAccessingSecurityScopedResource()
+            defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
+
+            var coordError: NSError?
+            var result: Result<(URL, MediaKind), Error>?
+
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordError) { readableURL in
+                do {
+                    let resourceType = try? readableURL.resourceValues(forKeys: [.contentTypeKey]).contentType
+                    let rawExt = readableURL.pathExtension
+                    let lowerExt = rawExt.lowercased()
+                    let utType = resourceType ?? UTType(filenameExtension: lowerExt)
+                    let isVideo = utType?.conforms(to: .movie) == true
+                        || utType?.conforms(to: .video) == true
+                        || ["mp4", "mov", "m4v", "avi"].contains(lowerExt)
+                    let ext = rawExt.isEmpty ? (isVideo ? "mp4" : "jpg") : rawExt
+
+                    let name = fixedName ?? "\(prefix)_\(UUID().uuidString).\(ext)"
+                    let dest = destDir.appendingPathComponent(name)
+                    if FileManager.default.fileExists(atPath: dest.path) {
+                        try FileManager.default.removeItem(at: dest)
+                    }
+                    try FileManager.default.copyItem(at: readableURL, to: dest)
+                    result = .success((dest, isVideo ? .video : .image))
+                } catch {
+                    result = .failure(error)
+                }
+            }
+
+            if let coordError { throw coordError }
+            guard let result else {
+                throw NSError(domain: "TechShortsStudio", code: 10, userInfo: [NSLocalizedDescriptionKey: "Failed to access file from provider."])
+            }
+            return try result.get()
+        }.value
+    }
+
+    private func extractTextFromCoordinatedFile(_ sourceURL: URL) async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            let scoped = sourceURL.startAccessingSecurityScopedResource()
+            defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
+
+            var coordError: NSError?
+            var result: Result<String, Error>?
+
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordError) { readableURL in
+                do {
+                    let ext = readableURL.pathExtension.lowercased()
+                    if ["rtf", "rtfd", "html", "htm"].contains(ext) {
+                        let attr = try NSAttributedString(url: readableURL, options: [:], documentAttributes: nil)
+                        result = .success(attr.string)
+                    } else if let utf8 = try? String(contentsOf: readableURL, encoding: .utf8) {
+                        result = .success(utf8)
+                    } else if let utf16 = try? String(contentsOf: readableURL, encoding: .utf16) {
+                        result = .success(utf16)
+                    } else {
+                        let latin = try String(contentsOf: readableURL, encoding: .isoLatin1)
+                        result = .success(latin)
+                    }
+                } catch {
+                    result = .failure(error)
+                }
+            }
+
+            if let coordError { throw coordError }
+            guard let result else {
+                throw NSError(domain: "TechShortsStudio", code: 11, userInfo: [NSLocalizedDescriptionKey: "Failed to read text document."])
+            }
+            return try result.get()
+        }.value
+    }
+
+    private static func splitScriptIntoTopicSections(_ raw: String, maxCount: Int) -> [(title: String?, cue: String)] {
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return [] }
+
+        let chunks: [String]
+        if normalized.contains("\n---\n") || normalized.contains("\n---") {
+            chunks = normalized.components(separatedBy: "---")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        } else {
+            chunks = normalized.components(separatedBy: "\n\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+
+        return Array(chunks.prefix(maxCount)).map { block in
+            let lines = block.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            if lines.count >= 2, lines[0].count <= 48 {
+                let rawTitle = lines[0]
+                    .replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let body = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                return (rawTitle.isEmpty ? nil : rawTitle, body.isEmpty ? block : body)
+            }
+            return (nil, block)
+        }
     }
 }
 
