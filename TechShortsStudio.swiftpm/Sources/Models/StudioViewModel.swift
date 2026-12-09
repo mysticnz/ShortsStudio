@@ -12,6 +12,11 @@ final class StudioViewModel: ObservableObject {
     @Published var activeTopicIndex: Int = 0
     @Published var introClipURL: URL?
     @Published var introDurationSeconds: Double = 0
+    @Published var introVoiceoverEnabled: Bool = true
+    @Published var introScriptCue: String = "Here are today's top 5 tech stories!" {
+        didSet { syncRenderState() }
+    }
+    @Published var isPlayingIntroInTake: Bool = false
 
     @Published var globalLayout: LayoutMode = .floatingCutout {
         didSet { syncRenderState() }
@@ -71,6 +76,7 @@ final class StudioViewModel: ObservableObject {
         var edgeTighten: Float
         var cutoutShadowEnabled: Bool
         var isRecording: Bool
+        var isPlayingIntro: Bool
     }
     private let stateLock = NSLock()
     private var snapshot: RenderSnapshot
@@ -91,7 +97,8 @@ final class StudioViewModel: ObservableObject {
             edgePolishEnabled: true,
             edgeTighten: 1.2,
             cutoutShadowEnabled: true,
-            isRecording: false
+            isRecording: false,
+            isPlayingIntro: false
         )
         self.remoteSnapshot = RemoteStatePayload(
             isRecording: false,
@@ -181,22 +188,35 @@ final class StudioViewModel: ObservableObject {
 
     func startRecording() {
         guard !isRecording else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         do {
             _ = try recorder.startRecording()
+            let shouldPlayIntroLive = (introClipURL != nil && introVoiceoverEnabled)
             isRecording = true
+            isPlayingIntroInTake = shouldPlayIntroLive
             recordingStartDate = Date()
             topicSwitchDate = Date()
-            elapsedSeconds = introDurationSeconds
+            elapsedSeconds = shouldPlayIntroLive ? 0 : introDurationSeconds
             topicElapsedSeconds = 0
             exportedVideoURL = nil
             syncRenderState()
+
+            if shouldPlayIntroLive, let introURL = introClipURL {
+                compositor.startIntroPlayback(url: introURL) { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.finishIntroPhase()
+                    }
+                }
+            }
 
             timerCancellable = Timer.publish(every: 0.1, on: .main, in: .common)
                 .autoconnect()
                 .sink { [weak self] _ in
                     guard let self, let start = self.recordingStartDate else { return }
                     let now = Date()
-                    self.elapsedSeconds = self.introDurationSeconds + now.timeIntervalSince(start)
+                    let countIntroInClock = !(self.introClipURL != nil && self.introVoiceoverEnabled)
+                    let baseOffset = countIntroInClock ? self.introDurationSeconds : 0
+                    self.elapsedSeconds = baseOffset + now.timeIntervalSince(start)
                     self.topicElapsedSeconds = now.timeIntervalSince(self.topicSwitchDate)
                     self.syncRenderState()
                 }
@@ -205,10 +225,20 @@ final class StudioViewModel: ObservableObject {
         }
     }
 
+    private func finishIntroPhase() {
+        guard isPlayingIntroInTake else { return }
+        isPlayingIntroInTake = false
+        topicSwitchDate = Date()
+        topicElapsedSeconds = 0
+        selectTopic(at: 0)
+    }
+
     func stopRecording() async {
         guard isRecording else { return }
         timerCancellable?.cancel()
         timerCancellable = nil
+        isPlayingIntroInTake = false
+        compositor.stopIntroPlayback()
         isRecording = false
         syncRenderState()
 
@@ -226,8 +256,9 @@ final class StudioViewModel: ObservableObject {
     func exportFinalVideo() async {
         guard let recordedTakeURL else { return }
         do {
+            let introToPrepend = introVoiceoverEnabled ? nil : introClipURL
             let finalURL = try await recorder.exportFinalShort(
-                introURL: introClipURL,
+                introURL: introToPrepend,
                 recordedURL: recordedTakeURL,
                 captions: captionChunks,
                 burnCaptions: burnCaptionsOnExport
@@ -367,6 +398,7 @@ final class StudioViewModel: ObservableObject {
         let dur = (try? await asset.load(.duration).seconds) ?? 0
         introClipURL = url
         introDurationSeconds = dur
+        compositor.preloadIntroPoster(url: url)
         UserDefaults.standard.set(url.lastPathComponent, forKey: introBookmarkKey)
     }
 
@@ -388,9 +420,9 @@ final class StudioViewModel: ObservableObject {
             maxSeconds: maxDurationSeconds,
             activeTopicIndex: activeTopicIndex,
             totalTopics: topics.count,
-            currentTopicTitle: current.title,
-            currentTopicCue: current.scriptCue,
-            nextTopicTitle: topics[nextIdx].title,
+            currentTopicTitle: isPlayingIntroInTake ? "00. Intro Voiceover" : current.title,
+            currentTopicCue: isPlayingIntroInTake ? introScriptCue : current.scriptCue,
+            nextTopicTitle: isPlayingIntroInTake ? current.title : topics[nextIdx].title,
             layoutMode: (current.layoutOverride ?? globalLayout).rawValue,
             micName: cameraEngine.activeMicName
         )
@@ -404,7 +436,8 @@ final class StudioViewModel: ObservableObject {
             edgePolishEnabled: edgePolishEnabled,
             edgeTighten: edgeTighten,
             cutoutShadowEnabled: cutoutShadowEnabled,
-            isRecording: isRecording
+            isRecording: isRecording,
+            isPlayingIntro: isPlayingIntroInTake
         )
         remoteSnapshot = payload
         stateLock.unlock()
@@ -426,7 +459,8 @@ final class StudioViewModel: ObservableObject {
                 cutoutPosition: state.cutoutPosition,
                 edgePolishEnabled: state.edgePolishEnabled,
                 edgeTighten: state.edgeTighten,
-                cutoutShadowEnabled: state.cutoutShadowEnabled
+                cutoutShadowEnabled: state.cutoutShadowEnabled,
+                isPlayingIntro: state.isPlayingIntro
             )
 
             self.previewTarget.updateFrame(composed)

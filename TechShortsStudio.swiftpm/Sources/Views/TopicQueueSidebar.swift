@@ -129,6 +129,18 @@ struct TopicQueueSidebar: View {
                         }
                     }
                 }
+
+                if viewModel.introClipURL != nil {
+                    Toggle("Record Voiceover on Intro", isOn: $viewModel.introVoiceoverEnabled)
+                        .font(.caption.weight(.medium))
+                        .tint(.cyan)
+
+                    if viewModel.introVoiceoverEnabled {
+                        TextField("Intro voiceover cue...", text: $viewModel.introScriptCue)
+                            .font(.caption)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
             }
             .padding(10)
             .background(Color(uiColor: .secondarySystemBackground).opacity(0.75))

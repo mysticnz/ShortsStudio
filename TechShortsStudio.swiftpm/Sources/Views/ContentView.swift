@@ -107,10 +107,14 @@ struct ContentView: View {
             // Resizable Top Teleprompter right beneath the landscape iPad camera lens
             VStack(spacing: 6) {
                 HStack(spacing: 10) {
-                    Text("Topic \(viewModel.activeTopicIndex + 1)/\(viewModel.topics.count): \(viewModel.currentTopic.title)")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.cyan)
-                        .lineLimit(1)
+                    Text(
+                        viewModel.isPlayingIntroInTake
+                            ? "00. INTRO VOICEOVER"
+                            : "Topic \(viewModel.activeTopicIndex + 1)/\(viewModel.topics.count): \(viewModel.currentTopic.title)"
+                    )
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(viewModel.isPlayingIntroInTake ? .orange : .cyan)
+                    .lineLimit(1)
 
                     Spacer()
 
@@ -145,11 +149,15 @@ struct ContentView: View {
 
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: true) {
-                        Text(viewModel.currentTopic.scriptCue.isEmpty ? "No cue loaded for \(viewModel.currentTopic.title). Tap Cue to write or import from OneDrive." : viewModel.currentTopic.scriptCue)
-                            .font(.system(size: teleprompterFontSize, weight: .medium))
-                            .lineSpacing(4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id("cueTop")
+                        Text(
+                            viewModel.isPlayingIntroInTake
+                                ? (viewModel.introScriptCue.isEmpty ? "Speak your intro voiceover now..." : viewModel.introScriptCue)
+                                : (viewModel.currentTopic.scriptCue.isEmpty ? "No cue loaded for \(viewModel.currentTopic.title). Tap Cue to write or import from OneDrive." : viewModel.currentTopic.scriptCue)
+                        )
+                        .font(.system(size: teleprompterFontSize, weight: .medium))
+                        .lineSpacing(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .id("cueTop")
                     }
                     .onChange(of: viewModel.activeTopicIndex) { _ in
                         withAnimation(.easeOut(duration: 0.2)) {

@@ -19,6 +19,12 @@ final class CompositorEngine {
     private var loopObserver: Any?
     private var lastVideoCIImage: CIImage?
 
+    private var introPlayer: AVPlayer?
+    private var introOutput: AVPlayerItemVideoOutput?
+    private var introEndObserver: Any?
+    private var lastIntroCIImage: CIImage?
+    private var fallbackIntroCIImage: CIImage?
+
     private var topicStartTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
 
     init() {
@@ -36,6 +42,62 @@ final class CompositorEngine {
 
     deinit {
         stopBrollPlayer()
+        stopIntroPlayback()
+    }
+
+    func preloadIntroPoster(url: URL) {
+        Task.detached(priority: .utility) { [weak self] in
+            let asset = AVURLAsset(url: url)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            if let cgImg = try? await gen.image(at: .zero).image {
+                let ci = CIImage(cgImage: cgImg)
+                self?.fallbackIntroCIImage = ci
+            }
+        }
+    }
+
+    func startIntroPlayback(url: URL, onFinished: @escaping () -> Void) {
+        stopIntroPlayback()
+
+        let item = AVPlayerItem(url: url)
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+        ]
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
+        item.add(output)
+
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        player.actionAtItemEnd = .pause
+
+        introEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            self?.stopIntroPlayback()
+            onFinished()
+        }
+
+        self.introOutput = output
+        self.introPlayer = player
+        self.lastIntroCIImage = fallbackIntroCIImage
+
+        DispatchQueue.main.async {
+            player.play()
+        }
+    }
+
+    func stopIntroPlayback() {
+        if let obs = introEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+            introEndObserver = nil
+        }
+        introPlayer?.pause()
+        introPlayer = nil
+        introOutput = nil
+        lastIntroCIImage = nil
     }
 
     func updateActiveTopic(_ topic: TopicItem) {
@@ -120,8 +182,13 @@ final class CompositorEngine {
         cutoutPosition: CutoutPosition,
         edgePolishEnabled: Bool = true,
         edgeTighten: Float = 1.2,
-        cutoutShadowEnabled: Bool = true
+        cutoutShadowEnabled: Bool = true,
+        isPlayingIntro: Bool = false
     ) -> CIImage {
+        if isPlayingIntro {
+            return composeIntroFrame()
+        }
+
         let effectiveLayout = topic.layoutOverride ?? globalLayout
         let cameraImage = CIImage(cvPixelBuffer: cameraPixelBuffer)
         let mediaImage = currentBackgroundMedia(for: topic)
@@ -156,6 +223,21 @@ final class CompositorEngine {
                 person: segmentedPerson
             )
         }
+    }
+
+    private func composeIntroFrame() -> CIImage {
+        let canvasRect = CGRect(origin: .zero, size: canvasSize)
+        if let output = introOutput, let item = introPlayer?.currentItem {
+            let itemTime = item.currentTime()
+            if output.hasNewPixelBuffer(forItemTime: itemTime),
+               let px = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
+                lastIntroCIImage = CIImage(cvPixelBuffer: px)
+            }
+        }
+        if let introImg = lastIntroCIImage ?? fallbackIntroCIImage {
+            return aspectFill(introImg, into: canvasRect)
+        }
+        return defaultBackdrop().cropped(to: canvasRect)
     }
 
     private func currentBackgroundMedia(for topic: TopicItem) -> CIImage? {
