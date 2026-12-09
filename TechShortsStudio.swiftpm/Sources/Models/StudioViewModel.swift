@@ -38,6 +38,7 @@ final class StudioViewModel: ObservableObject {
 
     @Published var showCaptionSheet: Bool = false
     @Published var showRemoteSheet: Bool = false
+    @Published var showIntroPreviewSheet: Bool = false
     @Published var recordedTakeURL: URL?
     @Published var captionChunks: [CaptionChunk] = []
     @Published var burnCaptionsOnExport: Bool = true
@@ -146,6 +147,28 @@ final class StudioViewModel: ObservableObject {
 
     func toggleLayout() {
         globalLayout = (globalLayout == .floatingCutout) ? .split6040 : .floatingCutout
+    }
+
+    func updateActiveMediaTransform(scale: CGFloat? = nil, offsetX: CGFloat? = nil, offsetY: CGFloat? = nil) {
+        guard topics.indices.contains(activeTopicIndex) else { return }
+        if let scale {
+            topics[activeTopicIndex].mediaScale = min(3.5, max(0.25, scale))
+        }
+        if let offsetX {
+            topics[activeTopicIndex].mediaOffsetX = min(900, max(-900, offsetX))
+        }
+        if let offsetY {
+            topics[activeTopicIndex].mediaOffsetY = min(1400, max(-1400, offsetY))
+        }
+        syncRenderState()
+    }
+
+    func resetActiveMediaTransform() {
+        guard topics.indices.contains(activeTopicIndex) else { return }
+        topics[activeTopicIndex].mediaScale = 1.0
+        topics[activeTopicIndex].mediaOffsetX = 0
+        topics[activeTopicIndex].mediaOffsetY = 0
+        syncRenderState()
     }
 
     func toggleRecording() {

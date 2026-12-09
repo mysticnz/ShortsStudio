@@ -36,6 +36,9 @@ struct TopicItem: Identifiable, Equatable {
     var scriptCue: String
     var mediaKind: MediaKind
     var mediaURL: URL?
+    var mediaScale: CGFloat
+    var mediaOffsetX: CGFloat
+    var mediaOffsetY: CGFloat
     var layoutOverride: LayoutMode?
     var kenBurnsEnabled: Bool
     var targetSeconds: Int
@@ -46,6 +49,9 @@ struct TopicItem: Identifiable, Equatable {
         scriptCue: String = "",
         mediaKind: MediaKind = .none,
         mediaURL: URL? = nil,
+        mediaScale: CGFloat = 1.0,
+        mediaOffsetX: CGFloat = 0,
+        mediaOffsetY: CGFloat = 0,
         layoutOverride: LayoutMode? = nil,
         kenBurnsEnabled: Bool = true,
         targetSeconds: Int = 30
@@ -55,6 +61,9 @@ struct TopicItem: Identifiable, Equatable {
         self.scriptCue = scriptCue
         self.mediaKind = mediaKind
         self.mediaURL = mediaURL
+        self.mediaScale = mediaScale
+        self.mediaOffsetX = mediaOffsetX
+        self.mediaOffsetY = mediaOffsetY
         self.layoutOverride = layoutOverride
         self.kenBurnsEnabled = kenBurnsEnabled
         self.targetSeconds = targetSeconds

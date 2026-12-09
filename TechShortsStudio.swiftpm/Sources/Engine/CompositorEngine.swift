@@ -142,6 +142,7 @@ final class CompositorEngine {
         case .floatingCutout:
             return composeFloatingLayout(
                 backgroundMedia: mediaImage,
+                topic: topic,
                 person: segmentedPerson,
                 hasMask: maskPixelBuffer != nil,
                 cutoutScale: cutoutScale,
@@ -151,6 +152,7 @@ final class CompositorEngine {
         case .split6040:
             return composeSplitLayout(
                 backgroundMedia: mediaImage,
+                topic: topic,
                 person: segmentedPerson
             )
         }
@@ -161,13 +163,7 @@ final class CompositorEngine {
         case .none:
             return nil
         case .image:
-            guard let img = cachedImage else { return nil }
-            if topic.kenBurnsEnabled {
-                let elapsed = min(30.0, CFAbsoluteTimeGetCurrent() - topicStartTime)
-                let zoom = 1.0 + CGFloat(elapsed / 30.0) * 0.08
-                return img.transformed(by: CGAffineTransform(scaleX: zoom, y: zoom))
-            }
-            return img
+            return cachedImage
         case .video:
             guard let output = videoOutput, let item = videoPlayer?.currentItem else {
                 return lastVideoCIImage
@@ -239,6 +235,7 @@ final class CompositorEngine {
 
     private func composeFloatingLayout(
         backgroundMedia: CIImage?,
+        topic: TopicItem,
         person: CIImage,
         hasMask: Bool,
         cutoutScale: CGFloat,
@@ -249,13 +246,17 @@ final class CompositorEngine {
         var base = defaultBackdrop().cropped(to: canvasRect)
 
         if let media = backgroundMedia {
-            // Blurred aspect-fill base + crisp aspect-fit foreground so wide tech screenshots stay readable
+            // Blurred aspect-fill base + movable/scalable crisp foreground
             let blurred = aspectFill(media, into: canvasRect)
                 .clampedToExtent()
                 .applyingGaussianBlur(sigma: 28)
                 .cropped(to: canvasRect)
                 .applyingFilter("CIColorControls", parameters: [kCIInputBrightnessKey: -0.18])
-            let crisp = aspectFit(media, into: canvasRect.insetBy(dx: 24, dy: 140))
+            let crisp = placeMedia(
+                media,
+                baseRect: canvasRect.insetBy(dx: 24, dy: 140),
+                topic: topic
+            )
             base = crisp.composited(over: blurred).cropped(to: canvasRect)
         }
 
@@ -298,6 +299,7 @@ final class CompositorEngine {
 
     private func composeSplitLayout(
         backgroundMedia: CIImage?,
+        topic: TopicItem,
         person: CIImage
     ) -> CIImage {
         let canvasRect = CGRect(origin: .zero, size: canvasSize)
@@ -330,7 +332,8 @@ final class CompositorEngine {
                 .applyingGaussianBlur(sigma: 24)
                 .cropped(to: topRect)
                 .applyingFilter("CIColorControls", parameters: [kCIInputBrightnessKey: -0.22])
-            let mediaCrisp = aspectFit(media, into: cardRect)
+            let mediaCrisp = placeMedia(media, baseRect: cardRect, topic: topic)
+                .cropped(to: topRect)
             composite = mediaCrisp.composited(over: mediaBlur).composited(over: composite)
         }
 
@@ -357,6 +360,25 @@ final class CompositorEngine {
         let dx = rect.midX - scaled.extent.midX
         let dy = rect.midY - scaled.extent.midY
         return scaled.transformed(by: CGAffineTransform(translationX: dx, y: dy)).cropped(to: rect)
+    }
+
+    private func placeMedia(_ image: CIImage, baseRect: CGRect, topic: TopicItem) -> CIImage {
+        let fitted = aspectFit(image, into: baseRect)
+        var kbZoom: CGFloat = 1.0
+        if topic.mediaKind == .image && topic.kenBurnsEnabled {
+            let elapsed = min(30.0, CFAbsoluteTimeGetCurrent() - topicStartTime)
+            kbZoom = 1.0 + CGFloat(elapsed / 30.0) * 0.08
+        }
+
+        let totalScale = max(0.2, topic.mediaScale) * kbZoom
+        let cx = fitted.extent.midX
+        let cy = fitted.extent.midY
+
+        let transform = CGAffineTransform(translationX: -cx, y: -cy)
+            .concatenating(CGAffineTransform(scaleX: totalScale, y: totalScale))
+            .concatenating(CGAffineTransform(translationX: cx + topic.mediaOffsetX, y: cy + topic.mediaOffsetY))
+
+        return fitted.transformed(by: transform)
     }
 
     private func aspectFit(_ image: CIImage, into rect: CGRect) -> CIImage {

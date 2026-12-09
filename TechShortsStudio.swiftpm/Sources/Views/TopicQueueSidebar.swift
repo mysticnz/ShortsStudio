@@ -108,6 +108,18 @@ struct TopicQueueSidebar: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                     if viewModel.introClipURL != nil {
+                        Button {
+                            viewModel.showIntroPreviewSheet = true
+                        } label: {
+                            Label("Play", systemImage: "play.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(Color.cyan.opacity(0.22))
+                                .foregroundStyle(.cyan)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+
                         Button(role: .destructive) {
                             viewModel.clearIntroClip()
                         } label: {

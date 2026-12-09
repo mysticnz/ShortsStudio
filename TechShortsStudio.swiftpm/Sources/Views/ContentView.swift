@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var viewModel = StudioViewModel()
+    @State private var dragStartOffset: CGSize?
+    @State private var pinchStartScale: CGFloat?
 
     var body: some View {
         ZStack {
@@ -56,6 +58,14 @@ struct ContentView: View {
         .sheet(isPresented: $viewModel.showRemoteSheet) {
             RemoteControlSheet(remoteServer: viewModel.remoteServer)
         }
+        .sheet(isPresented: $viewModel.showIntroPreviewSheet) {
+            if let introURL = viewModel.introClipURL {
+                IntroPreviewSheet(
+                    introURL: introURL,
+                    durationSeconds: viewModel.introDurationSeconds
+                )
+            }
+        }
         .alert("TechShorts Studio", isPresented: Binding(
             get: { viewModel.alertMessage != nil },
             set: { if !$0 { viewModel.alertMessage = nil } }
@@ -86,12 +96,68 @@ struct ContentView: View {
             .background(Color.white.opacity(0.07))
             .clipShape(RoundedRectangle(cornerRadius: 12))
 
-            // 9:16 Live Metal Output Canvas
+            // 9:16 Live Metal Output Canvas (drag & pinch to position/resize active media)
             MetalPreviewView(
                 target: viewModel.previewTarget,
                 mtlDevice: viewModel.compositor.mtlDevice
             )
             .aspectRatio(9.0 / 16.0, contentMode: .fit)
+            .overlay(
+                GeometryReader { geo in
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    guard viewModel.currentTopic.mediaKind != .none else { return }
+                                    if dragStartOffset == nil {
+                                        dragStartOffset = CGSize(
+                                            width: viewModel.currentTopic.mediaOffsetX,
+                                            height: viewModel.currentTopic.mediaOffsetY
+                                        )
+                                    }
+                                    let base = dragStartOffset ?? .zero
+                                    let pxPerPt = 1080.0 / max(geo.size.width, 1)
+                                    viewModel.updateActiveMediaTransform(
+                                        offsetX: base.width + value.translation.width * pxPerPt,
+                                        offsetY: base.height - value.translation.height * pxPerPt
+                                    )
+                                }
+                                .onEnded { _ in
+                                    dragStartOffset = nil
+                                }
+                        )
+                        .simultaneousGesture(
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    guard viewModel.currentTopic.mediaKind != .none else { return }
+                                    if pinchStartScale == nil {
+                                        pinchStartScale = viewModel.currentTopic.mediaScale
+                                    }
+                                    let baseScale = pinchStartScale ?? 1.0
+                                    viewModel.updateActiveMediaTransform(scale: baseScale * value)
+                                }
+                                .onEnded { _ in
+                                    pinchStartScale = nil
+                                }
+                        )
+                        .onTapGesture(count: 2) {
+                            viewModel.resetActiveMediaTransform()
+                        }
+                }
+            )
+            .overlay(alignment: .bottom) {
+                if viewModel.currentTopic.mediaKind != .none && !viewModel.isRecording {
+                    Text("Drag & pinch media • Double-tap to reset")
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.6))
+                        .clipShape(Capsule())
+                        .padding(.bottom, 8)
+                        .allowsHitTesting(false)
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 22))
             .overlay(
                 RoundedRectangle(cornerRadius: 22)
@@ -235,72 +301,97 @@ private struct RightControlsPanelView: View {
             .buttonStyle(.borderedProminent)
             .tint(.cyan)
 
-            // Hardware Cutout Controls
-            VStack(alignment: .leading, spacing: 10) {
-                Text("CUTOUT & LAYOUT")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
+            // Hardware Cutout & Media Controls
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("CUTOUT & LAYOUT")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
 
-                Picker("Layout", selection: $viewModel.globalLayout) {
-                    ForEach(LayoutMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Toggle("Hardware Green Screen", isOn: $cameraEngine.cutoutEnabled)
-                    .font(.subheadline)
-
-                if viewModel.globalLayout == .floatingCutout {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Cutout Size")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Slider(value: $viewModel.cutoutScale, in: 0.1...0.95)
-                            .tint(.cyan)
-                    }
-
-                    Picker("Position", selection: $viewModel.cutoutPosition) {
-                        ForEach(CutoutPosition.allCases) { pos in
-                            Text(pos.rawValue).tag(pos)
+                    Picker("Layout", selection: $viewModel.globalLayout) {
+                        ForEach(LayoutMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
-                }
 
-                Picker("Vision Quality", selection: $cameraEngine.segmentationQuality) {
-                    ForEach(SegmentationQualityOption.allCases) { q in
-                        Text(q.rawValue).tag(q)
+                    Toggle("Hardware Green Screen", isOn: $cameraEngine.cutoutEnabled)
+                        .font(.subheadline)
+
+                    if viewModel.globalLayout == .floatingCutout {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Cutout Size")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Slider(value: $viewModel.cutoutScale, in: 0.1...0.95)
+                                .tint(.cyan)
+                        }
+
+                        Picker("Position", selection: $viewModel.cutoutPosition) {
+                            ForEach(CutoutPosition.allCases) { pos in
+                                Text(pos.rawValue).tag(pos)
+                            }
+                        }
+                        .pickerStyle(.segmented)
                     }
-                }
-                .pickerStyle(.menu)
 
-                Toggle("M2 GPU Edge Polish", isOn: $viewModel.edgePolishEnabled)
-                    .font(.caption.weight(.medium))
-
-                Toggle("Temporal Anti-Flicker", isOn: $cameraEngine.temporalSmoothingEnabled)
-                    .font(.caption.weight(.medium))
-
-                if viewModel.edgePolishEnabled {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(format: "Halo Tighten: %.1fpx", viewModel.edgeTighten))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Slider(value: $viewModel.edgeTighten, in: 0.0...3.0)
-                            .tint(.cyan)
+                    Picker("Vision Quality", selection: $cameraEngine.segmentationQuality) {
+                        ForEach(SegmentationQualityOption.allCases) { q in
+                            Text(q.rawValue).tag(q)
+                        }
                     }
-                }
+                    .pickerStyle(.menu)
 
-                if viewModel.globalLayout == .floatingCutout {
-                    Toggle("Cutout Shadow", isOn: $viewModel.cutoutShadowEnabled)
+                    Toggle("M2 GPU Edge Polish", isOn: $viewModel.edgePolishEnabled)
                         .font(.caption.weight(.medium))
-                }
-            }
-            .padding(12)
-            .background(Color.white.opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
 
-            Spacer()
+                    Toggle("Temporal Anti-Flicker", isOn: $cameraEngine.temporalSmoothingEnabled)
+                        .font(.caption.weight(.medium))
+
+                    if viewModel.edgePolishEnabled {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(format: "Halo Tighten: %.1fpx", viewModel.edgeTighten))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Slider(value: $viewModel.edgeTighten, in: 0.0...3.0)
+                                .tint(.cyan)
+                        }
+                    }
+
+                    if viewModel.globalLayout == .floatingCutout {
+                        Toggle("Cutout Shadow", isOn: $viewModel.cutoutShadowEnabled)
+                            .font(.caption.weight(.medium))
+                    }
+
+                    if viewModel.currentTopic.mediaKind != .none {
+                        Divider().overlay(Color.white.opacity(0.15))
+
+                        HStack {
+                            Text(String(format: "Media Size: %.2fx", viewModel.currentTopic.mediaScale))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Reset") {
+                                viewModel.resetActiveMediaTransform()
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.cyan)
+                        }
+
+                        Slider(
+                            value: Binding(
+                                get: { viewModel.currentTopic.mediaScale },
+                                set: { viewModel.updateActiveMediaTransform(scale: $0) }
+                            ),
+                            in: 0.25...3.5
+                        )
+                        .tint(.cyan)
+                    }
+                }
+                .padding(12)
+                .background(Color.white.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
 
             if viewModel.recordedTakeURL != nil && !viewModel.isRecording {
                 Button {
