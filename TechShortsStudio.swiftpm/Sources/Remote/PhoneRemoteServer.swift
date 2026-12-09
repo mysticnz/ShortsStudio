@@ -7,6 +7,7 @@ import UIKit
 final class PhoneRemoteServer: ObservableObject {
     @Published var serverURLString: String?
     @Published var isRunning = false
+    @Published var statusMessage: String = "Starting local server..."
     @Published var connectedClientsCount = 0
 
     var stateProvider: (() -> RemoteStatePayload)?
@@ -14,25 +15,41 @@ final class PhoneRemoteServer: ObservableObject {
 
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "com.techshorts.remote")
-    private let port: UInt16 = 8765
+    private var activePort: UInt16 = 8765
 
-    func start() {
+    func start(port: UInt16 = 8765) {
         guard listener == nil else { return }
+        activePort = port
         do {
-            let nwPort = NWEndpoint.Port(rawValue: port) ?? 8765
-            let newListener = try NWListener(using: .tcp, on: nwPort)
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            let nwPort: NWEndpoint.Port = (port == 0) ? .any : (NWEndpoint.Port(rawValue: port) ?? 8765)
+            let newListener = try NWListener(using: params, on: nwPort)
             newListener.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }
                 DispatchQueue.main.async {
                     switch state {
                     case .ready:
                         self.isRunning = true
-                        if let ip = Self.localWiFiIPv4() {
-                            self.serverURLString = "http://\(ip):\(self.port)"
-                        } else {
-                            self.serverURLString = nil
+                        if let boundPort = newListener.port?.rawValue, boundPort > 0 {
+                            self.activePort = boundPort
                         }
-                    case .failed, .cancelled:
+                        self.refreshNetworkAddress()
+                        self.statusMessage = "Listening on port \(self.activePort)"
+                    case .waiting(let err):
+                        self.isRunning = false
+                        self.statusMessage = "Waiting for network permission (\(err.localizedDescription))"
+                    case .failed(let err):
+                        self.isRunning = false
+                        self.listener?.cancel()
+                        self.listener = nil
+                        if port != 0 {
+                            // Port 8765 might still be held by an earlier run; retry on an open port
+                            self.start(port: 0)
+                        } else {
+                            self.statusMessage = "Server error: \(err.localizedDescription)"
+                        }
+                    case .cancelled:
                         self.isRunning = false
                     default:
                         break
@@ -49,7 +66,21 @@ final class PhoneRemoteServer: ObservableObject {
         } catch {
             DispatchQueue.main.async {
                 self.isRunning = false
+                self.statusMessage = "Could not start server: \(error.localizedDescription)"
             }
+        }
+    }
+
+    func restart() {
+        stop()
+        start(port: 8765)
+    }
+
+    func refreshNetworkAddress() {
+        if let ip = Self.localWiFiIPv4() {
+            serverURLString = "http://\(ip):\(activePort)"
+        } else {
+            serverURLString = nil
         }
     }
 
@@ -179,33 +210,47 @@ final class PhoneRemoteServer: ObservableObject {
     }
 
     private static func localWiFiIPv4() -> String? {
-        var address: String?
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
 
+        var preferredEn0: String?
+        var otherEn: String?
+        var fallbackPrivate: String?
+
         for ptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
             let interface = ptr.pointee
-            let addrFamily = interface.ifa_addr.pointee.sa_family
-            if addrFamily == UInt8(AF_INET) {
-                let name = String(cString: interface.ifa_name)
-                if name == "en0" {
-                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    getnameinfo(
-                        interface.ifa_addr,
-                        socklen_t(interface.ifa_addr.pointee.sa_len),
-                        &hostname,
-                        socklen_t(hostname.count),
-                        nil,
-                        socklen_t(0),
-                        NI_NUMERICHOST
-                    )
-                    address = String(cString: hostname)
-                    break
-                }
+            let flags = Int32(interface.ifa_flags)
+            guard (flags & Int32(IFF_UP)) != 0,
+                  (flags & Int32(IFF_LOOPBACK)) == 0,
+                  let addr = interface.ifa_addr,
+                  addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+
+            let name = String(cString: interface.ifa_name)
+            var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let res = getnameinfo(
+                addr,
+                socklen_t(addr.pointee.sa_len),
+                &hostname,
+                socklen_t(hostname.count),
+                nil,
+                socklen_t(0),
+                NI_NUMERICHOST
+            )
+            guard res == 0 else { continue }
+            let ip = String(cString: hostname)
+            guard !ip.isEmpty, !ip.hasPrefix("169.254.") else { continue }
+
+            if name == "en0" {
+                preferredEn0 = ip
+                break
+            } else if name.hasPrefix("en") || name.hasPrefix("bridge") {
+                if otherEn == nil { otherEn = ip }
+            } else if fallbackPrivate == nil {
+                fallbackPrivate = ip
             }
         }
-        return address
+        return preferredEn0 ?? otherEn ?? fallbackPrivate
     }
 
     private static let remoteHTML = """

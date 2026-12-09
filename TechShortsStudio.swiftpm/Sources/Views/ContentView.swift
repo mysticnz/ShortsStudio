@@ -13,14 +13,30 @@ struct ContentView: View {
         ZStack {
             Color(red: 0.05, green: 0.07, blue: 0.11).ignoresSafeArea()
 
-            // Hidden keyboard + Bluetooth clicker bridge (Space, Arrows, PageDown, R, L)
-            KeyboardShortcutBridge(
-                onNextTopic: { viewModel.nextTopic() },
-                onPrevTopic: { viewModel.previousTopic() },
-                onToggleRecord: { viewModel.toggleRecording() },
-                onToggleLayout: { viewModel.toggleLayout() }
-            )
-            .frame(width: 0, height: 0)
+            // Global keyboard & Bluetooth clicker shortcuts (works regardless of which panel was tapped)
+            HStack(spacing: 0) {
+                Button("") { viewModel.nextTopic() }
+                    .keyboardShortcut(.space, modifiers: [])
+                Button("") { viewModel.nextTopic() }
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+                Button("") { viewModel.nextTopic() }
+                    .keyboardShortcut(.downArrow, modifiers: [])
+                Button("") { viewModel.nextTopic() }
+                    .keyboardShortcut(.pageDown, modifiers: [])
+                Button("") { viewModel.previousTopic() }
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                Button("") { viewModel.previousTopic() }
+                    .keyboardShortcut(.upArrow, modifiers: [])
+                Button("") { viewModel.previousTopic() }
+                    .keyboardShortcut(.pageUp, modifiers: [])
+                Button("") { viewModel.toggleRecording() }
+                    .keyboardShortcut("r", modifiers: [])
+                Button("") { viewModel.toggleLayout() }
+                    .keyboardShortcut("l", modifiers: [])
+            }
+            .opacity(0.001)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
 
             VStack(spacing: 12) {
                 TopStatusBarView(

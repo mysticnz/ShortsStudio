@@ -6,7 +6,7 @@ struct RemoteControlSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 Text("Use Your Phone as a Wireless Remote")
                     .font(.title3.bold())
 
@@ -30,15 +30,30 @@ struct RemoteControlSheet: View {
                         .font(.headline.monospaced())
                         .foregroundStyle(.cyan)
                         .textSelection(.enabled)
+
+                    Text(remoteServer.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.green)
                 } else {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 12) {
                         Image(systemName: "wifi.exclamationmark")
                             .font(.largeTitle)
                             .foregroundStyle(.orange)
-                        Text("Wi-Fi IP address unavailable. Connect your iPad to Wi-Fi and reopen this sheet.")
+                        Text(remoteServer.statusMessage)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
+
+                        Button {
+                            remoteServer.restart()
+                        } label: {
+                            Label("Retry Wi-Fi Server", systemImage: "arrow.clockwise")
+                                .font(.headline)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.cyan)
                     }
                     .padding()
                 }
@@ -50,6 +65,13 @@ struct RemoteControlSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                }
+            }
+            .onAppear {
+                if !remoteServer.isRunning {
+                    remoteServer.restart()
+                } else {
+                    remoteServer.refreshNetworkAddress()
                 }
             }
         }
