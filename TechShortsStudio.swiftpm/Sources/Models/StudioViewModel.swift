@@ -120,6 +120,7 @@ final class StudioViewModel: ObservableObject {
 
     func startStudio() {
         cameraEngine.requestPermissionsAndStart()
+        Task { await speechEngine.requestPermissionIfNeeded() }
         compositor.updateActiveTopic(topics[activeTopicIndex])
         remoteServer.start()
     }
@@ -199,6 +200,7 @@ final class StudioViewModel: ObservableObject {
             elapsedSeconds = shouldPlayIntroLive ? 0 : introDurationSeconds
             topicElapsedSeconds = 0
             exportedVideoURL = nil
+            speechEngine.startLiveTranscription()
             syncRenderState()
 
             if shouldPlayIntroLive, let introURL = introClipURL {
@@ -250,7 +252,19 @@ final class StudioViewModel: ObservableObject {
         recordedTakeURL = recordedURL
         captionChunks = []
         showCaptionSheet = true
-        captionChunks = await speechEngine.transcribeRecordedVideo(at: recordedURL)
+
+        let liveChunks = await speechEngine.finishLiveTranscription()
+        let hasValidTimestamps = liveChunks.contains { $0.endTime > 0.5 }
+        if !liveChunks.isEmpty && hasValidTimestamps {
+            captionChunks = liveChunks
+        } else {
+            captionChunks = await speechEngine.transcribeRecordedVideo(at: recordedURL)
+        }
+    }
+
+    func retranscribeLastTake() async {
+        guard let recordedTakeURL else { return }
+        captionChunks = await speechEngine.transcribeRecordedVideo(at: recordedTakeURL)
     }
 
     func exportFinalVideo() async {
@@ -476,6 +490,7 @@ final class StudioViewModel: ObservableObject {
             self.stateLock.unlock()
             if recording {
                 self.recorder.appendAudioSample(sampleBuffer)
+                self.speechEngine.appendLiveAudio(sampleBuffer)
             }
         }
 

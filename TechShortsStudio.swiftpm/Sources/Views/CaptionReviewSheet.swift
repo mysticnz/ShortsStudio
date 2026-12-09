@@ -13,6 +13,14 @@ struct CaptionReviewSheet: View {
                     Toggle("Burn Captions into Final 60fps Video", isOn: $viewModel.burnCaptionsOnExport)
                         .font(.headline)
                     Spacer()
+                    Button {
+                        Task { await viewModel.retranscribeLastTake() }
+                    } label: {
+                        Label("Re-Transcribe", systemImage: "waveform")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(speechEngine.isTranscribing || viewModel.recordedTakeURL == nil)
                 }
                 .padding()
                 .background(Color(uiColor: .secondarySystemBackground))
@@ -27,12 +35,21 @@ struct CaptionReviewSheet: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if viewModel.captionChunks.isEmpty {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         Text("No speech captions detected.")
                             .font(.headline)
-                        Text("You can still export your stitched Intro + 60fps take right now.")
+                        Text(speechEngine.statusMessage ?? "You can tap Re-Transcribe or add cues manually below.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            viewModel.captionChunks.append(
+                                CaptionChunk(text: "New caption", startTime: 0, endTime: 2.0)
+                            )
+                        } label: {
+                            Label("Add Manual Caption", systemImage: "plus.circle")
+                        }
+                        .buttonStyle(.bordered)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {

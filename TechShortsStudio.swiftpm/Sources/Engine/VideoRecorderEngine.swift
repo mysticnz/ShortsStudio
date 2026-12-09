@@ -159,6 +159,12 @@ final class VideoRecorderEngine: ObservableObject {
         }
     }
 
+    private struct RenderedCaptionBanner {
+        let start: TimeInterval
+        let end: TimeInterval
+        let image: CIImage
+    }
+
     func exportFinalShort(
         introURL: URL?,
         recordedURL: URL,
@@ -176,6 +182,92 @@ final class VideoRecorderEngine: ObservableObject {
             }
         }
 
+        // Fast path: intro already baked into live voiceover take & no captions to burn
+        if introURL == nil && (!burnCaptions || captions.isEmpty) {
+            let outURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("TechShort_\(Int(Date().timeIntervalSince1970)).mp4")
+            try? FileManager.default.removeItem(at: outURL)
+            try FileManager.default.copyItem(at: recordedURL, to: outURL)
+            await MainActor.run { self.exportProgress = 1.0 }
+            return outURL
+        }
+
+        // Step 1: If non-voiceover Intro Clip needs to be prepended, stitch Intro + Main first
+        var baseVideoURL = recordedURL
+        var introDurationSeconds: TimeInterval = 0
+        if let introURL {
+            let (stitchedURL, introDur) = try await stitchIntro(introURL: introURL, onto: recordedURL)
+            baseVideoURL = stitchedURL
+            introDurationSeconds = introDur
+            await MainActor.run { self.exportProgress = 0.35 }
+        }
+
+        // Step 2: Burn captions with CoreImage (100% reliable offscreen vs CALayer/CATextLayer)
+        guard burnCaptions && !captions.isEmpty else {
+            await MainActor.run { self.exportProgress = 1.0 }
+            return baseVideoURL
+        }
+
+        let banners = await renderCaptionBanners(captions: captions, introOffset: introDurationSeconds)
+        guard !banners.isEmpty else {
+            await MainActor.run { self.exportProgress = 1.0 }
+            return baseVideoURL
+        }
+
+        let assetToCaption = AVURLAsset(url: baseVideoURL)
+        let videoComposition = AVMutableVideoComposition(asset: assetToCaption) { request in
+            let source = request.sourceImage
+            let t = request.compositionTime.seconds
+            if let match = banners.first(where: { t >= $0.start && t <= $0.end }) {
+                let out = match.image.composited(over: source).cropped(to: source.extent)
+                request.finish(with: out, error: nil)
+            } else {
+                request.finish(with: source, error: nil)
+            }
+        }
+        videoComposition.renderSize = canvasSize
+        videoComposition.frameDuration = CMTime(value: 1, timescale: 60)
+
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TechShort_\(Int(Date().timeIntervalSince1970)).mp4")
+        try? FileManager.default.removeItem(at: outURL)
+
+        guard let exporter = AVAssetExportSession(
+            asset: assetToCaption,
+            presetName: AVAssetExportPresetHighestQuality
+        ) else {
+            throw NSError(domain: "TechShortsStudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to initialize exporter."])
+        }
+
+        exporter.outputURL = outURL
+        exporter.outputFileType = .mp4
+        exporter.videoComposition = videoComposition
+        exporter.shouldOptimizeForNetworkUse = true
+
+        let progressBase = introURL == nil ? 0.05 : 0.35
+        let progressTask = Task {
+            while !Task.isCancelled && exporter.status == .exporting {
+                await MainActor.run {
+                    self.exportProgress = progressBase + Double(exporter.progress) * (1.0 - progressBase)
+                }
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+        }
+
+        await exporter.export()
+        progressTask.cancel()
+
+        if exporter.status == .completed {
+            await MainActor.run { self.exportProgress = 1.0 }
+            return outURL
+        } else {
+            let msg = exporter.error?.localizedDescription ?? "Export failed"
+            await MainActor.run { self.lastExportError = msg }
+            throw exporter.error ?? NSError(domain: "TechShortsStudio", code: 3, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+    }
+
+    private func stitchIntro(introURL: URL, onto recordedURL: URL) async throws -> (URL, TimeInterval) {
         let composition = AVMutableComposition()
         guard let compVideoTrack = composition.addMutableTrack(
             withMediaType: .video,
@@ -192,44 +284,38 @@ final class VideoRecorderEngine: ObservableObject {
         var instructions: [AVMutableVideoCompositionInstruction] = []
         var introDurationSeconds: TimeInterval = 0
 
-        // 1. Optional Intro Clip prepended cleanly at 1080x1920
-        if let introURL {
-            let introAsset = AVURLAsset(url: introURL)
-            let introDuration = try await introAsset.load(.duration)
-            let introVideoTracks = try await introAsset.loadTracks(withMediaType: .video)
-            let introAudioTracks = try await introAsset.loadTracks(withMediaType: .audio)
+        let introAsset = AVURLAsset(url: introURL)
+        let introDuration = try await introAsset.load(.duration)
+        let introVideoTracks = try await introAsset.loadTracks(withMediaType: .video)
+        let introAudioTracks = try await introAsset.loadTracks(withMediaType: .audio)
 
-            if let vTrack = introVideoTracks.first, introDuration.seconds > 0 {
-                let range = CMTimeRange(start: .zero, duration: introDuration)
-                try compVideoTrack.insertTimeRange(range, of: vTrack, at: cursor)
+        if let vTrack = introVideoTracks.first, introDuration.seconds > 0 {
+            let range = CMTimeRange(start: .zero, duration: introDuration)
+            try compVideoTrack.insertTimeRange(range, of: vTrack, at: cursor)
 
-                if let aTrack = introAudioTracks.first {
-                    try? compAudioTrack.insertTimeRange(range, of: aTrack, at: cursor)
-                } else {
-                    compAudioTrack.insertEmptyTimeRange(range)
-                }
-
-                let naturalSize = try await vTrack.load(.naturalSize)
-                let preferredTransform = try await vTrack.load(.preferredTransform)
-                let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideoTrack)
-                let fillTransform = aspectFillTransform(
-                    naturalSize: naturalSize,
-                    preferredTransform: preferredTransform,
-                    targetSize: canvasSize
-                )
-                layerInstruction.setTransform(fillTransform, at: cursor)
-
-                let instruction = AVMutableVideoCompositionInstruction()
-                instruction.timeRange = CMTimeRange(start: cursor, duration: introDuration)
-                instruction.layerInstructions = [layerInstruction]
-                instructions.append(instruction)
-
-                cursor = CMTimeAdd(cursor, introDuration)
-                introDurationSeconds = introDuration.seconds
+            if let aTrack = introAudioTracks.first {
+                try? compAudioTrack.insertTimeRange(range, of: aTrack, at: cursor)
+            } else {
+                compAudioTrack.insertEmptyTimeRange(range)
             }
+
+            let naturalSize = try await vTrack.load(.naturalSize)
+            let preferredTransform = try await vTrack.load(.preferredTransform)
+            let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideoTrack)
+            layerInstruction.setTransform(
+                aspectFillTransform(naturalSize: naturalSize, preferredTransform: preferredTransform, targetSize: canvasSize),
+                at: cursor
+            )
+
+            let instruction = AVMutableVideoCompositionInstruction()
+            instruction.timeRange = CMTimeRange(start: cursor, duration: introDuration)
+            instruction.layerInstructions = [layerInstruction]
+            instructions.append(instruction)
+
+            cursor = CMTimeAdd(cursor, introDuration)
+            introDurationSeconds = introDuration.seconds
         }
 
-        // 2. Main Recorded Take (already 1080x1920 @ 60fps)
         let mainAsset = AVURLAsset(url: recordedURL)
         let mainDuration = try await mainAsset.load(.duration)
         let mainVideoTracks = try await mainAsset.loadTracks(withMediaType: .video)
@@ -238,7 +324,6 @@ final class VideoRecorderEngine: ObservableObject {
         if let vTrack = mainVideoTracks.first {
             let range = CMTimeRange(start: .zero, duration: mainDuration)
             try compVideoTrack.insertTimeRange(range, of: vTrack, at: cursor)
-
             if let aTrack = mainAudioTracks.first {
                 try? compAudioTrack.insertTimeRange(range, of: aTrack, at: cursor)
             }
@@ -261,64 +346,25 @@ final class VideoRecorderEngine: ObservableObject {
         videoComposition.frameDuration = CMTime(value: 1, timescale: 60)
         videoComposition.instructions = instructions
 
-        // 3. Burned-in Shorts-safe Captions
-        if burnCaptions && !captions.isEmpty {
-            let parentLayer = CALayer()
-            let videoLayer = CALayer()
-            parentLayer.frame = CGRect(origin: .zero, size: canvasSize)
-            videoLayer.frame = CGRect(origin: .zero, size: canvasSize)
-            parentLayer.addSublayer(videoLayer)
-
-            let overlayLayer = buildCaptionOverlayLayer(
-                captions: captions,
-                introOffset: introDurationSeconds
-            )
-            parentLayer.addSublayer(overlayLayer)
-
-            videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(
-                postProcessingAsVideoLayer: videoLayer,
-                in: parentLayer
-            )
-        }
-
-        let outURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TechShort_\(Int(Date().timeIntervalSince1970)).mp4")
-        if FileManager.default.fileExists(atPath: outURL.path) {
-            try? FileManager.default.removeItem(at: outURL)
-        }
+        let stitchedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("stitched_\(UUID().uuidString).mp4")
+        try? FileManager.default.removeItem(at: stitchedURL)
 
         guard let exporter = AVAssetExportSession(
             asset: composition,
             presetName: AVAssetExportPresetHighestQuality
         ) else {
-            throw NSError(domain: "TechShortsStudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to initialize exporter."])
+            throw NSError(domain: "TechShortsStudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to stitch intro."])
         }
-
-        exporter.outputURL = outURL
+        exporter.outputURL = stitchedURL
         exporter.outputFileType = .mp4
         exporter.videoComposition = videoComposition
-        exporter.shouldOptimizeForNetworkUse = true
-
-        let progressTask = Task {
-            while !Task.isCancelled && exporter.status == .exporting {
-                await MainActor.run {
-                    self.exportProgress = Double(exporter.progress)
-                }
-                try? await Task.sleep(nanoseconds: 120_000_000)
-            }
-        }
-
         await exporter.export()
-        progressTask.cancel()
 
-        if exporter.status == .completed {
-            await MainActor.run { self.exportProgress = 1.0 }
-            return outURL
-        } else {
-            let msg = exporter.error?.localizedDescription ?? "Export failed"
-            await MainActor.run { self.lastExportError = msg }
-            throw exporter.error ?? NSError(domain: "TechShortsStudio", code: 3, userInfo: [NSLocalizedDescriptionKey: msg])
+        guard exporter.status == .completed else {
+            throw exporter.error ?? NSError(domain: "TechShortsStudio", code: 3, userInfo: [NSLocalizedDescriptionKey: "Intro stitch failed."])
         }
+        return (stitchedURL, introDurationSeconds)
     }
 
     func saveVideoToPhotos(_ url: URL) async throws {
@@ -331,53 +377,72 @@ final class VideoRecorderEngine: ObservableObject {
         }
     }
 
-    private func buildCaptionOverlayLayer(
+    @MainActor
+    private func renderCaptionBanners(
         captions: [CaptionChunk],
         introOffset: TimeInterval
-    ) -> CALayer {
-        let container = CALayer()
-        container.frame = CGRect(origin: .zero, size: canvasSize)
+    ) -> [RenderedCaptionBanner] {
+        let boxWidth: CGFloat = canvasSize.width - 140
+        let horizontalPad: CGFloat = 28
+        let verticalPad: CGFloat = 18
 
-        for chunk in captions {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byWordWrapping
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 48, weight: .heavy),
+            .foregroundColor: UIColor.white,
+            .paragraphStyle: paragraph
+        ]
+
+        return captions.compactMap { chunk in
             let text = chunk.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
+            guard !text.isEmpty else { return nil }
 
-            let boxLayer = CALayer()
-            boxLayer.backgroundColor = UIColor.black.withAlphaComponent(0.78).cgColor
-            boxLayer.cornerRadius = 18
-            boxLayer.borderWidth = 2
-            boxLayer.borderColor = UIColor.systemCyan.withAlphaComponent(0.75).cgColor
-            // Positioned ~22% up from bottom so YouTube Shorts UI chrome doesn't overlap
-            boxLayer.frame = CGRect(x: 90, y: 400, width: canvasSize.width - 180, height: 126)
-            boxLayer.opacity = 0
+            let attributed = NSAttributedString(string: text.uppercased(), attributes: attrs)
+            let textBounds = attributed.boundingRect(
+                with: CGSize(width: boxWidth - horizontalPad * 2, height: 320),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil
+            )
+            let pillWidth = min(boxWidth, ceil(textBounds.width) + horizontalPad * 2)
+            let pillHeight = max(84, ceil(textBounds.height) + verticalPad * 2)
+            let pillSize = CGSize(width: pillWidth, height: pillHeight)
 
-            let textLayer = CATextLayer()
-            textLayer.string = text.uppercased()
-            textLayer.font = UIFont.systemFont(ofSize: 48, weight: .heavy)
-            textLayer.fontSize = 48
-            textLayer.foregroundColor = UIColor.white.cgColor
-            textLayer.alignmentMode = .center
-            textLayer.isWrapped = true
-            textLayer.contentsScale = 2.0
-            textLayer.frame = CGRect(x: 20, y: 14, width: boxLayer.bounds.width - 40, height: 98)
-            boxLayer.addSublayer(textLayer)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1.0
+            format.opaque = false
+
+            let renderer = UIGraphicsImageRenderer(size: pillSize, format: format)
+            let uiImage = renderer.image { _ in
+                let rect = CGRect(origin: .zero, size: pillSize).insetBy(dx: 2, dy: 2)
+                let path = UIBezierPath(roundedRect: rect, cornerRadius: 20)
+                UIColor.black.withAlphaComponent(0.80).setFill()
+                path.fill()
+                UIColor.systemCyan.withAlphaComponent(0.85).setStroke()
+                path.lineWidth = 3
+                path.stroke()
+
+                let drawRect = CGRect(
+                    x: horizontalPad,
+                    y: (pillSize.height - ceil(textBounds.height)) / 2,
+                    width: pillSize.width - horizontalPad * 2,
+                    height: ceil(textBounds.height)
+                )
+                attributed.draw(in: drawRect)
+            }
+
+            guard let ci = CIImage(image: uiImage) else { return nil }
+            // Center horizontally and position ~21% up from bottom (Shorts UI safe zone)
+            let tx = (canvasSize.width - pillWidth) / 2
+            let ty: CGFloat = 400
+            let positioned = ci.transformed(by: CGAffineTransform(translationX: tx, y: ty))
 
             let start = max(0, chunk.startTime + introOffset)
-            let duration = max(0.25, chunk.endTime - chunk.startTime)
-
-            let anim = CAKeyframeAnimation(keyPath: "opacity")
-            anim.values = [0.0, 1.0, 1.0, 0.0]
-            anim.keyTimes = [0.0, 0.05, 0.95, 1.0]
-            anim.beginTime = AVCoreAnimationBeginTimeAtZero + start
-            anim.duration = duration
-            anim.isRemovedOnCompletion = false
-            anim.fillMode = .both
-            boxLayer.add(anim, forKey: "captionFade")
-
-            container.addSublayer(boxLayer)
+            let end = max(start + 0.25, chunk.endTime + introOffset)
+            return RenderedCaptionBanner(start: start, end: end, image: positioned)
         }
-
-        return container
     }
 
     private func aspectFillTransform(
