@@ -217,14 +217,14 @@ final class VideoRecorderEngine: ObservableObject {
         let assetToCaption = AVURLAsset(url: baseVideoURL)
         let videoComposition = AVMutableVideoComposition(
             asset: assetToCaption,
-            applyingCIFiltersWithHandler: { request in
+            applyingCIFiltersWithHandler: { [ciContext = self.ciContext] request in
                 let source = request.sourceImage
                 let t = request.compositionTime.seconds
                 if let match = banners.first(where: { t >= $0.start && t <= $0.end }) {
                     let out = match.image.composited(over: source).cropped(to: source.extent)
-                    request.finish(with: out, error: nil)
+                    request.finish(with: out, context: ciContext)
                 } else {
-                    request.finish(with: source, error: nil)
+                    request.finish(with: source, context: ciContext)
                 }
             }
         )
