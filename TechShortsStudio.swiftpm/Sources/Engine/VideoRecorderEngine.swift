@@ -215,16 +215,19 @@ final class VideoRecorderEngine: ObservableObject {
         }
 
         let assetToCaption = AVURLAsset(url: baseVideoURL)
-        let videoComposition = AVMutableVideoComposition(asset: assetToCaption) { request in
-            let source = request.sourceImage
-            let t = request.compositionTime.seconds
-            if let match = banners.first(where: { t >= $0.start && t <= $0.end }) {
-                let out = match.image.composited(over: source).cropped(to: source.extent)
-                request.finish(with: out, error: nil)
-            } else {
-                request.finish(with: source, error: nil)
+        let videoComposition = AVMutableVideoComposition(
+            asset: assetToCaption,
+            applyingCIFiltersWithHandler: { request in
+                let source = request.sourceImage
+                let t = request.compositionTime.seconds
+                if let match = banners.first(where: { t >= $0.start && t <= $0.end }) {
+                    let out = match.image.composited(over: source).cropped(to: source.extent)
+                    request.finish(with: out, error: nil)
+                } else {
+                    request.finish(with: source, error: nil)
+                }
             }
-        }
+        )
         videoComposition.renderSize = canvasSize
         videoComposition.frameDuration = CMTime(value: 1, timescale: 60)
 
